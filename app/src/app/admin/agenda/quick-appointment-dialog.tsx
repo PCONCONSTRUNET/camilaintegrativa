@@ -1241,7 +1241,7 @@ export default function QuickAppointmentDialog({
 
           <footer className="gcal-quick-actions">
             <button type="button" className="btn btn-ghost" onClick={onClose} disabled={submitting}>Cancelar</button>
-            <button type="submit" className="btn btn-primary" disabled={loading || submitting || !clients.length || !services.length}>
+            <button type="submit" className="btn btn-primary" disabled={loading || submitting}>
               {submitting ? <><LoaderCircle className="is-spinning" size={16} /> Salvando…</> : <><Check size={16} /> {editing ? 'Salvar alterações' : 'Salvar agendamento'}</>}
             </button>
           </footer>

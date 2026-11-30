@@ -16,6 +16,9 @@ import { notifyAdminNewAppointment } from '@/lib/admin-push-alerts';
 import { extractClientMetadata, recordAuditLog } from '@/lib/audit';
 import { IDS } from '@/lib/db';
 
+export const dynamic = 'force-dynamic';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function isValidDateKey(value: string) {
@@ -39,15 +42,15 @@ export async function GET(request: Request) {
       const start = new Date(`${from}T12:00:00Z`);
       const end = new Date(`${to}T12:00:00Z`);
       const rangeInDays = Math.floor((end.getTime() - start.getTime()) / 86_400_000);
-      if (rangeInDays < 0 || rangeInDays > 62) {
-        return Response.json({ error: 'O período deve ter no máximo 63 dias.' }, { status: 422 });
+      if (rangeInDays < 0 || rangeInDays > 366) {
+        return Response.json({ error: 'O período deve ter no máximo 367 dias.' }, { status: 422 });
       }
 
       const [appointments, pendingRequests] = await Promise.all([
         listAppointmentsInRange(from, to),
         listPendingAppointments(),
       ]);
-      return Response.json({ appointments, pendingRequests, from, to });
+      return Response.json({ appointments, pendingRequests, from, to }, { headers: NO_STORE_HEADERS });
     }
 
     const date = params.get('date') ?? dateKeyInClinicTimeZone();
@@ -56,7 +59,7 @@ export async function GET(request: Request) {
       listAppointments(date),
       listPendingAppointments(),
     ]);
-    return Response.json({ appointments, pendingRequests, date });
+    return Response.json({ appointments, pendingRequests, date }, { headers: NO_STORE_HEADERS });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Erro ao listar agendamentos.';
     return Response.json({ error: message }, { status: 500 });

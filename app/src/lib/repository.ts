@@ -648,8 +648,7 @@ export async function createPublicBooking(input: BookingInput, explicitClientId?
   const appointmentId = randomUUID();
   let createdClientId: string | null = null;
   let packageSummary: { id: string; name: string; totalSessions: number; usedSessions: number; remainingSessions: number } | null = null;
-  (await database.exec('BEGIN IMMEDIATE'));
-  try {
+  await database.transaction(async () => {
     const currentService = (await getService(input.serviceId));
     if (!currentService || !(await publicSlotMeetsCurrentRules(database, currentService, input.date, input.time, start))) {
       throw new BookingConflictError('Este horário não está mais disponível. Escolha outra opção.');
@@ -891,11 +890,7 @@ export async function createPublicBooking(input: BookingInput, explicitClientId?
         );
       }
     }
-    (await database.exec('COMMIT'));
-  } catch (error) {
-    (await database.exec('ROLLBACK'));
-    throw error;
-  }
+  });
 
   const created = (await database.prepare('SELECT status FROM appointments WHERE id = ?').get(appointmentId)) as {
     status: 'solicitado' | 'confirmado';
@@ -1787,9 +1782,9 @@ function mapAppointmentSummary(row: unknown): AppointmentSummary {
   return {
     id: String(item.id),
     clientId: String(item.client_id),
-    clientName: String(item.client_name),
+    clientName: String(item.client_name || 'Cliente'),
     serviceId: String(item.service_id),
-    serviceName: String(item.service_name),
+    serviceName: String(item.service_name || 'Atendimento'),
     modality: item.modality as AppointmentSummary['modality'],
     startAt: String(item.start_at),
     endAt: String(item.end_at),
@@ -1950,8 +1945,7 @@ export async function createInternalAppointment(
   }
   const appointmentId = randomUUID();
 
-  (await database.exec('BEGIN IMMEDIATE'));
-  try {
+  await database.transaction(async () => {
     const conflict = (await findScheduleConflict(database, {
       professionalId: IDS.professional,
       start,
@@ -2034,19 +2028,15 @@ export async function createInternalAppointment(
         sessionNumber,
       }),
     ));
-    (await database.exec('COMMIT'));
-  } catch (error) {
-    (await database.exec('ROLLBACK'));
-    throw error;
-  }
+  });
 
   const created = (await database.prepare(`
     SELECT a.id, a.client_id, c.name AS client_name, a.service_id, s.name AS service_name,
            a.modality, a.start_at, a.end_at, a.status, a.source, a.booking_kind, a.fit_in_reason,
            a.administrative_notes, a.client_package_id, a.session_number, a.updated_at
     FROM appointments a
-    JOIN clients c ON c.id = a.client_id
-    JOIN services s ON s.id = a.service_id
+    LEFT JOIN clients c ON c.id = a.client_id
+    LEFT JOIN services s ON s.id = a.service_id
     WHERE a.id = ? AND a.clinic_id = ?
   `).get(appointmentId, IDS.clinic));
 
@@ -2071,10 +2061,10 @@ export async function listAppointmentsInRange(from: string, to: string): Promise
            (SELECT COALESCE(SUM(p.remaining_amount_cents), 0) FROM client_payments p WHERE p.client_id = a.client_id AND p.entry_type = 'entrada' AND p.status NOT IN ('cancelado', 'pago') AND p.remaining_amount_cents > 0 AND p.due_at IS NOT NULL AND SUBSTR(p.due_at, 1, 10) < ?) AS client_overdue_balance_cents,
            (SELECT MIN(SUBSTR(p.due_at, 1, 10)) FROM client_payments p WHERE p.client_id = a.client_id AND p.entry_type = 'entrada' AND p.status NOT IN ('cancelado', 'pago') AND p.remaining_amount_cents > 0 AND p.due_at IS NOT NULL AND SUBSTR(p.due_at, 1, 10) < ?) AS client_oldest_overdue_due_at
     FROM appointments a
-    JOIN clients c ON c.id = a.client_id
-    JOIN services s ON s.id = a.service_id
+    LEFT JOIN clients c ON c.id = a.client_id
+    LEFT JOIN services s ON s.id = a.service_id
     LEFT JOIN client_packages cp ON cp.id = a.client_package_id
-    WHERE a.clinic_id = ? AND a.start_at < ? AND a.end_at > ?
+    WHERE a.clinic_id = ? AND julianday(a.start_at) < julianday(?) AND julianday(a.end_at) > julianday(?)
     ORDER BY a.start_at
   `).all(todaySimpleStr, todaySimpleStr, IDS.clinic, end.toISOString(), start.toISOString())).map(mapAppointmentSummary);
 }
@@ -2109,8 +2099,7 @@ export async function updateAppointmentStatus(
   actorUserId: string,
 ): Promise<{ previousStatus: AppointmentSummary['status']; status: AppointmentSummary['status']; changed: boolean }> {
   const database = getDatabase();
-  (await database.exec('BEGIN IMMEDIATE'));
-  try {
+  return await database.transaction(async () => {
     const current = (await database.prepare(`
       SELECT a.status, a.professional_id, a.start_at, a.end_at, s.interval_minutes
       FROM appointments a
@@ -2125,7 +2114,6 @@ export async function updateAppointmentStatus(
     } | undefined;
     if (!current) throw new Error('Agendamento não encontrado.');
     if (current.status === status) {
-      (await database.exec('COMMIT'));
       return { previousStatus: current.status, status, changed: false };
     }
     const wasInactive = ['cancelado', 'nao_compareceu'].includes(current.status);
@@ -2145,12 +2133,8 @@ export async function updateAppointmentStatus(
       INSERT INTO appointment_events (id, appointment_id, actor_user_id, event_type, previous_value, new_value)
       VALUES (?, ?, ?, 'status_alterado', ?, ?)
     `).run(randomUUID(), appointmentId, actorUserId, current.status, status));
-    (await database.exec('COMMIT'));
     return { previousStatus: current.status, status, changed: true };
-  } catch (error) {
-    (await database.exec('ROLLBACK'));
-    throw error;
-  }
+  });
 }
 
 export async function editAppointment(
@@ -2160,8 +2144,7 @@ export async function editAppointment(
   allowFitIn = false,
 ): Promise<AppointmentSummary> {
   const database = getDatabase();
-  (await database.exec('BEGIN IMMEDIATE'));
-  try {
+  return await database.transaction(async () => {
     const current = (await database.prepare(`
       SELECT id, professional_id, client_id, service_id, modality, start_at, end_at,
              status, booking_kind, fit_in_reason, administrative_notes, updated_at
@@ -2290,17 +2273,13 @@ export async function editAppointment(
              (SELECT COALESCE(SUM(p.remaining_amount_cents), 0) FROM client_payments p WHERE p.client_id = a.client_id AND p.entry_type = 'entrada' AND p.status NOT IN ('cancelado', 'pago') AND p.remaining_amount_cents > 0 AND p.due_at IS NOT NULL AND SUBSTR(p.due_at, 1, 10) < ?) AS client_overdue_balance_cents,
              (SELECT MIN(SUBSTR(p.due_at, 1, 10)) FROM client_payments p WHERE p.client_id = a.client_id AND p.entry_type = 'entrada' AND p.status NOT IN ('cancelado', 'pago') AND p.remaining_amount_cents > 0 AND p.due_at IS NOT NULL AND SUBSTR(p.due_at, 1, 10) < ?) AS client_oldest_overdue_due_at
       FROM appointments a
-      JOIN clients c ON c.id = a.client_id
-      JOIN services s ON s.id = a.service_id
+      LEFT JOIN clients c ON c.id = a.client_id
+      LEFT JOIN services s ON s.id = a.service_id
       LEFT JOIN client_packages cp ON cp.id = a.client_package_id
       WHERE a.id = ? AND a.clinic_id = ?
     `).get(todaySimpleStr, todaySimpleStr, appointmentId, IDS.clinic));
-    (await database.exec('COMMIT'));
     return mapAppointmentSummary(updated);
-  } catch (error) {
-    (await database.exec('ROLLBACK'));
-    throw error;
-  }
+  });
 }
 
 export async function resizeAppointment(
@@ -2309,13 +2288,12 @@ export async function resizeAppointment(
   actorUserId: string,
 ): Promise<{ appointment: AppointmentSummary; changed: boolean; previousEndAt: string }> {
   const database = getDatabase();
-  (await database.exec('BEGIN IMMEDIATE'));
-  try {
+  return await database.transaction(async () => {
     const current = (await database.prepare(`
       SELECT a.id, a.professional_id, a.start_at, a.end_at, a.status, a.booking_kind,
              s.interval_minutes
       FROM appointments a
-      JOIN services s ON s.id = a.service_id
+      LEFT JOIN services s ON s.id = a.service_id
       WHERE a.id = ? AND a.clinic_id = ?
     `).get(appointmentId, IDS.clinic)) as {
       id: string;
@@ -2399,22 +2377,18 @@ export async function resizeAppointment(
              (SELECT COALESCE(SUM(p.remaining_amount_cents), 0) FROM client_payments p WHERE p.client_id = a.client_id AND p.entry_type = 'entrada' AND p.status NOT IN ('cancelado', 'pago') AND p.remaining_amount_cents > 0 AND p.due_at IS NOT NULL AND SUBSTR(p.due_at, 1, 10) < ?) AS client_overdue_balance_cents,
              (SELECT MIN(SUBSTR(p.due_at, 1, 10)) FROM client_payments p WHERE p.client_id = a.client_id AND p.entry_type = 'entrada' AND p.status NOT IN ('cancelado', 'pago') AND p.remaining_amount_cents > 0 AND p.due_at IS NOT NULL AND SUBSTR(p.due_at, 1, 10) < ?) AS client_oldest_overdue_due_at
       FROM appointments a
-      JOIN clients c ON c.id = a.client_id
-      JOIN services s ON s.id = a.service_id
+      LEFT JOIN clients c ON c.id = a.client_id
+      LEFT JOIN services s ON s.id = a.service_id
       LEFT JOIN client_packages cp ON cp.id = a.client_package_id
       WHERE a.id = ? AND a.clinic_id = ?
     `).get(todaySimpleStr, todaySimpleStr, appointmentId, IDS.clinic));
-    (await database.exec('COMMIT'));
 
     return {
       appointment: mapAppointmentSummary(updated),
       changed: nextEndAt !== previousEndAt,
       previousEndAt,
     };
-  } catch (error) {
-    (await database.exec('ROLLBACK'));
-    throw error;
-  }
+  });
 }
 
 export async function deleteAppointment(appointmentId: string, clinicId: string): Promise<boolean> {
@@ -2560,8 +2534,7 @@ export async function getAgendaSettings(): Promise<AgendaSettings> {
 
 export async function updateAgendaSettings(input: AgendaSettingsPatchInput, actorUserId: string): Promise<AgendaSettings> {
   const database = getDatabase();
-  (await database.exec('BEGIN IMMEDIATE'));
-  try {
+  await database.transaction(async () => {
     if (input.settings) {
       (await database.prepare(`
         INSERT INTO clinic_settings (clinic_id, booking_confirmation_mode, minimum_notice_minutes)
@@ -2645,11 +2618,7 @@ export async function updateAgendaSettings(input: AgendaSettingsPatchInput, acto
         holidays: input.holidays?.length,
       }),
     ));
-    (await database.exec('COMMIT'));
-  } catch (error) {
-    (await database.exec('ROLLBACK'));
-    throw error;
-  }
+  });
   return (await getAgendaSettings());
 }
 
@@ -2689,8 +2658,7 @@ export async function createTimeBlock(input: TimeBlockCreateInput, actorUserId: 
     : zonedDateTimeToUtc(input.date, input.endTime);
   const id = randomUUID();
 
-  (await database.exec('BEGIN IMMEDIATE'));
-  try {
+  await database.transaction(async () => {
     const conflict = (await findScheduleConflict(database, {
       professionalId: IDS.professional,
       start,
@@ -2727,11 +2695,7 @@ export async function createTimeBlock(input: TimeBlockCreateInput, actorUserId: 
       id,
       JSON.stringify({ startAt: start.toISOString(), endAt: end.toISOString(), allDay, reason: input.reason }),
     ));
-    (await database.exec('COMMIT'));
-  } catch (error) {
-    (await database.exec('ROLLBACK'));
-    throw error;
-  }
+  });
 
   const created = (await database.prepare(`
     SELECT id, start_at, end_at, reason, created_at
@@ -2743,8 +2707,7 @@ export async function createTimeBlock(input: TimeBlockCreateInput, actorUserId: 
 
 export async function deleteTimeBlock(timeBlockId: string, actorUserId: string) {
   const database = getDatabase();
-  (await database.exec('BEGIN IMMEDIATE'));
-  try {
+  await database.transaction(async () => {
     const current = (await database.prepare(`
       SELECT id, start_at, end_at, reason
       FROM time_blocks
@@ -2769,11 +2732,7 @@ export async function deleteTimeBlock(timeBlockId: string, actorUserId: string) 
       timeBlockId,
       JSON.stringify({ startAt: current.start_at, endAt: current.end_at, reason: current.reason }),
     ));
-    (await database.exec('COMMIT'));
-  } catch (error) {
-    (await database.exec('ROLLBACK'));
-    throw error;
-  }
+  });
 }
 
 export async function getDashboard() {

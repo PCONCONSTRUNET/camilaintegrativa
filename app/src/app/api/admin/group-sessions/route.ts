@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import { listGroupSessions, createGroupSession } from '@/lib/repository';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(req: NextRequest) {
   try {
     const user = await getCurrentUser();
@@ -15,7 +17,7 @@ export async function GET(req: NextRequest) {
       from: from || undefined,
       to: to || undefined,
     });
-    return NextResponse.json({ sessions });
+    return NextResponse.json({ sessions }, { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } });
   } catch (error: unknown) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Erro ao listar sessões em grupo.' },

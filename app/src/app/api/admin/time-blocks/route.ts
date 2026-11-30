@@ -8,13 +8,18 @@ import {
 } from '@/lib/repository';
 import { agendaRangeSchema, timeBlockCreateSchema } from '@/lib/validation';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request: Request) {
   if (!(await getCurrentUser())) return Response.json({ error: 'Não autorizado.' }, { status: 401 });
 
   try {
     const params = new URL(request.url).searchParams;
     const range = agendaRangeSchema.parse({ from: params.get('from'), to: params.get('to') });
-    return Response.json({ blocks: await listTimeBlocksInRange(range.from, range.to) });
+    return Response.json(
+      { blocks: await listTimeBlocksInRange(range.from, range.to) },
+      { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } },
+    );
   } catch (error) {
     return errorResponse(error);
   }

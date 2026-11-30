@@ -147,7 +147,6 @@ function createPostgresClient(pool: Pool): DatabaseClient {
             existing.release();
           } catch {}
           fallbackTxClient = null;
-          try { txStorage.disable(); } catch {}
         }
         const poolClient = await pool.connect();
         fallbackTxClient = poolClient;
@@ -173,7 +172,6 @@ function createPostgresClient(pool: Pool): DatabaseClient {
             try {
               clientToRelease.release();
             } catch {}
-            try { txStorage.disable(); } catch {}
           }
         }
         return;
@@ -188,7 +186,6 @@ function createPostgresClient(pool: Pool): DatabaseClient {
             try {
               clientToRelease.release();
             } catch {}
-            try { txStorage.disable(); } catch {}
           }
         }
         return;

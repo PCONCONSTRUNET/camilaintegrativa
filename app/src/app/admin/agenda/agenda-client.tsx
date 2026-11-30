@@ -236,11 +236,15 @@ function getViewRange(view: AgendaView, date: string, pickerDate?: string) {
     if (lTo > to) to = lTo;
   }
 
-  // Se o seletor modal do mobile estiver navegando em outro mês, inclui ele também
+  // Se o seletor modal do mobile estiver navegando em outro mês, inclui ele também (respeitando o limite da API)
   if (pickerDate && pickerDate.slice(0, 7) !== date.slice(0, 7)) {
     const grid2 = calendarGridDates(pickerDate, true);
-    if (grid2[0] < from) from = grid2[0];
-    if (grid2[grid2.length - 1] > to) to = grid2[grid2.length - 1];
+    const candidateFrom = grid2[0] < from ? grid2[0] : from;
+    const candidateTo = grid2[grid2.length - 1] > to ? grid2[grid2.length - 1] : to;
+    if (daysBetween(candidateFrom, candidateTo) <= 365) {
+      from = candidateFrom;
+      to = candidateTo;
+    }
   }
 
   return { from, to };
@@ -351,7 +355,7 @@ function eventDateKey(value: string) {
 function timeParts(value: string) {
   const parts = eventTimeFormatter.formatToParts(new Date(value));
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return { hour: Number(values.hour), minute: Number(values.minute) };
+  return { hour: Number(values.hour) % 24, minute: Number(values.minute) };
 }
 
 function formatTime(value: string) {
@@ -568,9 +572,10 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const sidebarOpen = compactSidebar ? mobileSidebarOpen : desktopSidebarOpen;
-  const initialCachedAppointments = getInstantCache<AppointmentSummary[]>('admin_agenda_appointments', []);
-  const initialCachedBlocks = getInstantCache<TimeBlock[]>('admin_agenda_blocks', []);
-  const initialCachedGroupSessions = getInstantCache<GroupSession[]>('admin_agenda_group_sessions', []);
+  const initialRequestKey = rangeKey('week', initialDate);
+  const initialCachedAppointments = getInstantCache<AppointmentSummary[]>('admin_agenda_appointments:' + initialRequestKey, []);
+  const initialCachedBlocks = getInstantCache<TimeBlock[]>('admin_agenda_blocks:' + initialRequestKey, []);
+  const initialCachedGroupSessions = getInstantCache<GroupSession[]>('admin_agenda_group_sessions:' + initialRequestKey, []);
   const [appointments, setAppointments] = useState<AppointmentSummary[]>(() => initialCachedAppointments);
   const [pendingRequests, setPendingRequests] = useState<AppointmentSummary[]>([]);
   const [timeBlocks, setTimeBlocks] = useState<TimeBlock[]>(() => initialCachedBlocks);
@@ -634,7 +639,8 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
     }
   }, [compactSidebar]);
 
-  const visibleRange = useMemo(() => getViewRange(view, anchorDate, pickerMonthDate), [view, anchorDate, pickerMonthDate]);
+  const activePickerDate = calendarModalOpen ? pickerMonthDate : undefined;
+  const visibleRange = useMemo(() => getViewRange(view, anchorDate, activePickerDate), [view, anchorDate, activePickerDate]);
   const requestKey = visibleRange ? visibleRange.from + ':' + visibleRange.to : 'year:' + anchorDate.slice(0, 4);
   const threeDaysDates = useMemo(
     () => [anchorDate, shiftDate(anchorDate, 1), shiftDate(anchorDate, 2)],
@@ -748,23 +754,34 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
   useEffect(() => {
     if (!visibleRange) return;
     const controller = new AbortController();
-    Promise.all([
+    Promise.allSettled([
       fetchAppointments(visibleRange.from, visibleRange.to, controller.signal),
       fetchTimeBlocks(visibleRange.from, visibleRange.to, controller.signal),
       fetchGroupSessions(visibleRange.from, visibleRange.to, controller.signal),
     ])
-      .then(([apptData, nextBlocks, nextGroupSessions]) => {
-        setAppointments(apptData.appointments);
-        setPendingRequests(apptData.pendingRequests);
-        setTimeBlocks(nextBlocks);
-        setGroupSessions(nextGroupSessions);
-        setInstantCache('admin_agenda_appointments', apptData.appointments);
-        setInstantCache('admin_agenda_blocks', nextBlocks);
-        setInstantCache('admin_agenda_group_sessions', nextGroupSessions);
-      })
-      .catch((error: unknown) => {
+      .then(([apptResult, blocksResult, groupSessionsResult]) => {
         if (controller.signal.aborted) return;
-        setMessage(error instanceof Error ? error.message : 'Não foi possível carregar a agenda.');
+
+        if (apptResult.status === 'fulfilled') {
+          setAppointments(apptResult.value.appointments);
+          setPendingRequests(apptResult.value.pendingRequests);
+          setInstantCache('admin_agenda_appointments:' + requestKey, apptResult.value.appointments);
+        } else {
+          const reason = apptResult.reason as unknown;
+          if (!(reason instanceof Error && reason.name === 'AbortError')) {
+            setMessage(reason instanceof Error ? reason.message : 'Não foi possível carregar a agenda.');
+          }
+        }
+
+        if (blocksResult.status === 'fulfilled') {
+          setTimeBlocks(blocksResult.value);
+          setInstantCache('admin_agenda_blocks:' + requestKey, blocksResult.value);
+        }
+
+        if (groupSessionsResult.status === 'fulfilled') {
+          setGroupSessions(groupSessionsResult.value);
+          setInstantCache('admin_agenda_group_sessions:' + requestKey, groupSessionsResult.value);
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -787,7 +804,7 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
     setSelectedId(null);
     setSelectedBlockId(null);
     setSelectedGroupSessionId(null);
-    const nextRange = getViewRange(nextView, nextDate, pickerMonthDate);
+    const nextRange = getViewRange(nextView, nextDate, activePickerDate);
     if (!nextRange) {
       setAppointments([]);
       setTimeBlocks([]);
@@ -795,10 +812,11 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
       setLoading(false);
       return;
     }
-    if (rangeKey(nextView, nextDate, pickerMonthDate) !== requestKey) {
-      setAppointments([]);
-      setTimeBlocks([]);
-      setGroupSessions([]);
+    const nextKey = rangeKey(nextView, nextDate, activePickerDate);
+    if (nextKey !== requestKey) {
+      setAppointments(getInstantCache<AppointmentSummary[]>('admin_agenda_appointments:' + nextKey, []));
+      setTimeBlocks(getInstantCache<TimeBlock[]>('admin_agenda_blocks:' + nextKey, []));
+      setGroupSessions(getInstantCache<GroupSession[]>('admin_agenda_group_sessions:' + nextKey, []));
       setLoading(true);
     }
   }
@@ -807,12 +825,14 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
     if (!isDateKey(nextDate)) return;
     prepareRange(view, nextDate);
     setAnchorDate(nextDate);
+    if (!calendarModalOpen) setPickerMonthDate(nextDate);
   }
 
   function openDate(nextDate: string, nextView: AgendaView = 'day') {
     if (!isDateKey(nextDate)) return;
     prepareRange(nextView, nextDate);
     setAnchorDate(nextDate);
+    if (!calendarModalOpen) setPickerMonthDate(nextDate);
     setView(nextView);
     if (compactSidebar) setMobileSidebarOpen(false);
   }
@@ -859,8 +879,6 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
   function reload() {
     if (!visibleRange) return;
     setMessage('');
-    setAppointments([]);
-    setTimeBlocks([]);
     setLoading(true);
     setRefreshToken((value) => value + 1);
   }
@@ -884,12 +902,43 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
     openQuickAppointment(anchorDate, timeFromMinutes(totalMinutes), bookingKind);
   }
 
-  function finishQuickAppointment() {
+  function finishQuickAppointment(created?: AppointmentSummary) {
     const wasFitIn = quickSlot?.bookingKind === 'encaixe';
     setQuickSlot(null);
     setMessage(wasFitIn ? 'Encaixe criado, com motivo registrado na agenda.' : 'Agendamento criado e incluído na agenda.');
-    setAppointments([]);
-    setTimeBlocks([]);
+
+    if (created) {
+      const createdDate = eventDateKey(created.startAt);
+      const isVisibleInCurrentView =
+        view === 'day'
+          ? createdDate === anchorDate
+          : view === 'three_days'
+          ? threeDaysDates.includes(createdDate)
+          : view === 'week'
+          ? weekDates.includes(createdDate)
+          : view === 'month' || view === 'list'
+          ? createdDate.slice(0, 7) === anchorDate.slice(0, 7)
+          : false;
+
+      if (!isVisibleInCurrentView && isDateKey(createdDate)) {
+        const nextView = view === 'year' ? 'day' : view;
+        const targetKey = rangeKey(nextView, createdDate);
+        const cachedForTarget = getInstantCache<AppointmentSummary[]>('admin_agenda_appointments:' + targetKey, []);
+        const nextForTarget = [...cachedForTarget.filter((item) => item.id !== created.id), created].sort((a, b) => a.startAt.localeCompare(b.startAt));
+        setInstantCache('admin_agenda_appointments:' + targetKey, nextForTarget);
+        setAppointments(nextForTarget);
+        if (view === 'year') setView('day');
+        setAnchorDate(createdDate);
+        setPickerMonthDate(createdDate);
+      } else {
+        setAppointments((items) => {
+          const next = [...items.filter((item) => item.id !== created.id), created].sort((a, b) => a.startAt.localeCompare(b.startAt));
+          setInstantCache('admin_agenda_appointments:' + requestKey, next);
+          return next;
+        });
+      }
+    }
+
     setLoading(true);
     setRefreshToken((value) => value + 1);
   }
@@ -915,8 +964,6 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
 
   function refreshAfterConflict(conflictMessage?: string) {
     setMessage(conflictMessage ?? 'A agenda mudou em outra tela. Os horários foram atualizados.');
-    setAppointments([]);
-    setTimeBlocks([]);
     setLoading(true);
     setRefreshToken((value) => value + 1);
   }
@@ -930,8 +977,6 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
   function finishTimeBlock() {
     setTimeBlockOpen(false);
     setMessage('Período bloqueado e removido da disponibilidade pública.');
-    setAppointments([]);
-    setTimeBlocks([]);
     setLoading(true);
     setRefreshToken((value) => value + 1);
   }
@@ -1028,7 +1073,6 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
       }
       setMessage('Status atualizado e histórico registrado.');
       setSelectedId(null);
-      setAppointments([]);
       setLoading(true);
       setRefreshToken((value) => value + 1);
     } catch (err) {
@@ -2860,6 +2904,7 @@ export default function AgendaClient({ initialDate, canManageAgenda }: { initial
                       + (isSelected ? ' is-selected' : '')
                     }
                     onClick={() => {
+                      setPickerMonthDate(date);
                       selectDate(date);
                       setCalendarModalOpen(false);
                     }}
