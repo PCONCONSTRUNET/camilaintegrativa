@@ -9,6 +9,7 @@ import { getDatabase, IDS } from '@/lib/db';
 import { recordAuditLog, extractClientMetadata } from '@/lib/audit';
 import { getCurrentClient } from '@/lib/auth';
 import { recordSignedContract } from '@/lib/contracts';
+import { createPublicCheckoutToken } from '@/lib/mercadopago';
 import { randomUUID } from 'node:crypto';
 
 export async function POST(request: Request) {
@@ -89,6 +90,8 @@ export async function POST(request: Request) {
     }).catch(() => null);
 
     // 3. Notificar Administração sobre Fatura/Pagamento Pendente gerado
+    let paymentId: string | null = null;
+    let paymentAmountCents = 0;
     try {
       const db = getDatabase();
       const pmt = (await db
@@ -96,6 +99,8 @@ export async function POST(request: Request) {
         .get(appointment.id, IDS.clinic)) as { id: string; amount_cents: number; due_at: string | null } | undefined;
 
       if (pmt && pmt.amount_cents > 0) {
+        paymentId = pmt.id;
+        paymentAmountCents = Number(pmt.amount_cents);
         await notifyAdminPendingPayment({
           paymentId: pmt.id,
           clientName: input.name,
@@ -176,7 +181,14 @@ export async function POST(request: Request) {
     }
 
     return Response.json(
-      { appointment, signedContractId, signedContractToken },
+      {
+        appointment,
+        paymentId,
+        paymentAmountCents,
+        checkoutToken: paymentId ? createPublicCheckoutToken(paymentId) : null,
+        signedContractId,
+        signedContractToken,
+      },
       { status: 201 }
     );
   } catch (error) {

@@ -86,9 +86,9 @@ export function useConfirmDialog() {
       }}
     >
       <div
-        className="modal"
+        className="modal confirm-dialog-card"
         style={{
-          width: 'min(420px, calc(100vw - 28px))',
+          width: 'min(420px, calc(100vw - 24px))',
           borderRadius: '20px',
           padding: 0,
           overflow: 'hidden',
@@ -257,6 +257,7 @@ export function useConfirmDialog() {
                 </div>
 
                 <div
+                  className="confirm-dialog-actions"
                   style={{
                     padding: '12px 20px',
                     background: '#f8fafc',
@@ -271,6 +272,7 @@ export function useConfirmDialog() {
                     onClick={() => handleCloseConfirm(false)}
                     style={{
                       padding: '10px 14px',
+                      minHeight: '42px',
                       borderRadius: '11px',
                       border: '1px solid #cbd5e1',
                       background: '#ffffff',
@@ -287,6 +289,7 @@ export function useConfirmDialog() {
                     onClick={() => handleCloseConfirm(true)}
                     style={{
                       padding: '10px 14px',
+                      minHeight: '42px',
                       borderRadius: '11px',
                       border: 'none',
                       background: btnBg,
@@ -351,6 +354,7 @@ export function useConfirmDialog() {
                   <p style={{ margin: 0, fontSize: '0.86rem', color: '#475569', lineHeight: 1.5 }}>{description}</p>
                 </div>
                 <div
+                  className="confirm-dialog-alert-actions"
                   style={{
                     padding: '12px 20px',
                     background: '#f8fafc',
@@ -363,7 +367,8 @@ export function useConfirmDialog() {
                     type="button"
                     onClick={handleCloseAlert}
                     style={{
-                      padding: '9px 20px',
+                      padding: '10px 20px',
+                      minHeight: '42px',
                       borderRadius: '10px',
                       border: 'none',
                       background: '#1a3a4a',

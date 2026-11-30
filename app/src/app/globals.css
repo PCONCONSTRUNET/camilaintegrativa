@@ -10052,6 +10052,298 @@ a:hover { color: var(--color-primary-hover); }
   }
 }
 
+/* ==========================================================================
+   MODAIS GLOBAIS & TELA DE CONFIGURAÇÕES / GATEWAY NO MOBILE
+   ========================================================================== */
+.cfg-page {
+  padding: 20px 20px 60px;
+  max-width: 1260px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.cfg-split-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+
+.cfg-triggers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.cfg-backup-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+@media (max-width: 768px) {
+  .modal-layer {
+    padding: 10px !important;
+    align-items: flex-end !important;
+    justify-items: center !important;
+    overflow-y: auto !important;
+  }
+
+  .modal-layer .modal {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: calc(100dvh - 20px) !important;
+    border-radius: 20px !important;
+    margin: 0 !important;
+  }
+
+  .modal-actions {
+    flex-direction: column-reverse !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+  }
+
+  .modal-actions > button,
+  .modal-actions > a,
+  .modal-footer > button,
+  .modal-footer > a {
+    width: 100% !important;
+    min-height: 44px !important;
+    justify-content: center !important;
+  }
+
+  .confirm-dialog-card {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-radius: 20px !important;
+  }
+
+  .confirm-dialog-actions {
+    grid-template-columns: 1fr !important;
+    gap: 8px !important;
+    padding: 12px 16px calc(14px + env(safe-area-inset-bottom)) !important;
+  }
+
+  .confirm-dialog-actions button {
+    min-height: 44px !important;
+    width: 100% !important;
+  }
+
+  .confirm-dialog-alert-actions {
+    padding: 12px 16px calc(14px + env(safe-area-inset-bottom)) !important;
+  }
+
+  .confirm-dialog-alert-actions button {
+    width: 100% !important;
+    min-height: 44px !important;
+  }
+
+  .cfg-page {
+    padding: 12px 12px 84px !important;
+    gap: 14px !important;
+    overflow-x: clip !important;
+  }
+
+  .cfg-toast {
+    left: 12px !important;
+    right: 12px !important;
+    bottom: 14px !important;
+    max-width: none !important;
+    font-size: 0.82rem !important;
+  }
+
+  .cfg-hero {
+    padding: 18px 16px !important;
+    border-radius: 18px !important;
+    gap: 14px !important;
+  }
+
+  .cfg-hero h1 {
+    font-size: 1.24rem !important;
+    line-height: 1.25 !important;
+  }
+
+  .cfg-hero-actions {
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  .cfg-hero-actions button {
+    width: 100% !important;
+    min-height: 42px !important;
+    padding: 9px 10px !important;
+    font-size: 0.76rem !important;
+    justify-content: center !important;
+    text-align: center !important;
+  }
+
+  .cfg-hero-actions .cfg-hero-save-btn {
+    grid-column: 1 / -1 !important;
+    min-height: 46px !important;
+    font-size: 0.85rem !important;
+  }
+
+  .cfg-nav-bar {
+    padding: 10px 12px !important;
+    border-radius: 16px !important;
+    gap: 10px !important;
+  }
+
+  .cfg-tabs-scroll {
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+    padding: 5px !important;
+  }
+
+  .cfg-tab-btn {
+    width: 100% !important;
+    min-height: 40px !important;
+    padding: 8px 8px !important;
+    font-size: 0.74rem !important;
+    justify-content: center !important;
+    text-align: center !important;
+    line-height: 1.2 !important;
+  }
+
+  .cfg-status-pills {
+    width: 100% !important;
+    gap: 6px !important;
+  }
+
+  .cfg-status-pills > span {
+    flex: 1 1 auto !important;
+    justify-content: center !important;
+    text-align: center !important;
+    font-size: 0.72rem !important;
+    padding: 6px 10px !important;
+  }
+
+  .cfg-section-card {
+    padding: 16px !important;
+    border-radius: 16px !important;
+    gap: 16px !important;
+  }
+
+  .cfg-section-head {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 12px !important;
+    padding-bottom: 12px !important;
+  }
+
+  .cfg-split-grid,
+  .cfg-triggers-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 12px !important;
+  }
+
+  .cfg-btn-group {
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 8px !important;
+  }
+
+  .cfg-btn-full-mobile {
+    width: 100% !important;
+    min-height: 44px !important;
+    justify-content: center !important;
+    text-align: center !important;
+  }
+
+  .cfg-test-bar {
+    padding: 14px !important;
+  }
+
+  .cfg-test-controls {
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 8px !important;
+  }
+
+  .cfg-test-controls select,
+  .cfg-test-controls input,
+  .cfg-test-controls button {
+    width: 100% !important;
+    min-height: 42px !important;
+    box-sizing: border-box !important;
+  }
+
+  .cfg-qr-wrap {
+    padding: 14px !important;
+  }
+
+  .cfg-qr-box {
+    flex-direction: column !important;
+    align-items: center !important;
+    text-align: center !important;
+  }
+
+  .cfg-qr-box img {
+    width: min(210px, 100%) !important;
+    height: auto !important;
+  }
+
+  .cfg-card-body {
+    padding: 14px !important;
+  }
+
+  .cfg-backup-header {
+    padding: 16px !important;
+  }
+
+  .cfg-backup-body {
+    padding: 16px !important;
+  }
+
+  .cfg-backup-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+
+  .cfg-log-item {
+    padding: 12px !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+  }
+
+  .cfg-log-main {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+
+  .cfg-log-meta {
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    width: 100% !important;
+  }
+}
+
+@media (max-width: 400px) {
+  .cfg-tabs-scroll {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .cfg-hero-actions {
+    grid-template-columns: 1fr !important;
+  }
+
+  .cfg-backup-metrics {
+    grid-template-columns: 1fr !important;
+  }
+}
+
 
 
 

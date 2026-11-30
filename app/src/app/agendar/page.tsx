@@ -32,6 +32,7 @@ import { formatCurrency, maskCpf, maskPhone } from '@/lib/utils';
 import { ServiceAudioPlayer } from '@/components/service-audio-player';
 import { generatePixCopiaECola, getPixQrCodeImageUrl, DEFAULT_CLINIC_PIX_CONFIG, type ClinicPixConfig } from '@/lib/pix';
 import { ContractPreviewModal, type ContractTemplatePublic } from '@/components/contract-preview-modal';
+import { MercadoPagoCheckoutBox } from '@/components/mercadopago-checkout-box';
 
 type Slot = { time: string; startAt: string };
 type Step = 'servico' | 'horario' | 'dados' | 'revisao' | 'sucesso';
@@ -64,6 +65,10 @@ function AgendarContent() {
   const serviceIdParam = searchParams.get('serviceId') || '';
   const tabParam = searchParams.get('tab') || '';
   const groupSessionIdParam = searchParams.get('groupSessionId') || '';
+  const mpReturnParam = searchParams.get('mp_return') || '';
+  const mpPaymentIdParam = searchParams.get('paymentId') || '';
+  const mpTokenParam = searchParams.get('checkoutToken') || '';
+  const mpCollectionIdParam = searchParams.get('payment_id') || searchParams.get('collection_id') || '';
 
   const [bookingMode, setBookingMode] = useState<'individual' | 'grupo'>(
     tabParam === 'grupo' || Boolean(groupSessionIdParam) ? 'grupo' : 'individual'
@@ -95,6 +100,24 @@ function AgendarContent() {
   });
   const [paymentMethod, setPaymentMethod] = useState<'pix' | 'dinheiro' | 'cartao' | ''>('');
   const [pixConfig, setPixConfig] = useState<ClinicPixConfig>(DEFAULT_CLINIC_PIX_CONFIG);
+  const [mpConnected, setMpConnected] = useState(false);
+  const [createdCheckout, setCreatedCheckout] = useState<{
+    paymentId: string;
+    amountCents: number;
+    token: string;
+  } | null>(null);
+  const [mpPaid, setMpPaid] = useState(false);
+  const [mpReturnState, setMpReturnState] = useState<{
+    status: string;
+    paymentId: string;
+    token: string;
+    amountCents: number;
+    reference: string;
+    title: string;
+    whenText: string;
+    paid: boolean;
+    checking: boolean;
+  } | null>(null);
   const [copiedPix, setCopiedPix] = useState(false);
   const [contractTemplate, setContractTemplate] = useState<ContractTemplatePublic | null>(null);
   const [contractModalOpen, setContractModalOpen] = useState(false);
@@ -146,6 +169,7 @@ function AgendarContent() {
         if (servicesBody.pixConfig) {
           setPixConfig(servicesBody.pixConfig);
         }
+        setMpConnected(Boolean(servicesBody.mercadopago?.connected));
 
         if (groupSessionIdParam && groups.some((g) => g.id === groupSessionIdParam)) {
           setBookingMode('grupo');
@@ -188,6 +212,60 @@ function AgendarContent() {
       .catch(() => setError('Não foi possível carregar os serviços.'))
       .finally(() => setLoading(false));
   }, [fromCliente, packageIdParam, serviceIdParam, groupSessionIdParam]);
+
+  useEffect(() => {
+    if (!mpReturnParam || !mpPaymentIdParam || !mpTokenParam) return;
+    let savedMeta: {
+      paymentId?: string;
+      amountCents?: number;
+      reference?: string;
+      title?: string;
+      whenText?: string;
+    } = {};
+    try {
+      const raw = window.sessionStorage.getItem('agendar_mp_checkout');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.paymentId === mpPaymentIdParam) savedMeta = parsed;
+      }
+    } catch {
+      // ignore
+    }
+
+    setMpReturnState({
+      status: mpReturnParam,
+      paymentId: mpPaymentIdParam,
+      token: mpTokenParam,
+      amountCents: Number(savedMeta.amountCents || 0),
+      reference: savedMeta.reference || mpPaymentIdParam.slice(0, 8).toUpperCase(),
+      title: savedMeta.title || 'Agendamento na Clínica',
+      whenText: savedMeta.whenText || '',
+      paid: false,
+      checking: true,
+    });
+
+    const syncUrl = new URL(`/api/public/payments/${encodeURIComponent(mpPaymentIdParam)}/mercadopago`, window.location.origin);
+    syncUrl.searchParams.set('token', mpTokenParam);
+    if (mpCollectionIdParam) syncUrl.searchParams.set('mpPaymentId', mpCollectionIdParam);
+
+    fetch(syncUrl.toString(), { cache: 'no-store' })
+      .then((r) => r.json().catch(() => null))
+      .then((sync) => {
+        setMpReturnState((prev) =>
+          prev
+            ? {
+                ...prev,
+                checking: false,
+                paid: Boolean(sync?.paid),
+                amountCents: Number(prev.amountCents || sync?.paidAmountCents || sync?.remainingAmountCents || 0),
+              }
+            : null
+        );
+      })
+      .catch(() => {
+        setMpReturnState((prev) => (prev ? { ...prev, checking: false } : null));
+      });
+  }, [mpReturnParam, mpPaymentIdParam, mpTokenParam, mpCollectionIdParam]);
 
   useEffect(() => {
     if (bookingMode !== 'individual' || !serviceId || !date || step !== 'horario') return;
@@ -281,6 +359,16 @@ function AgendarContent() {
     }
     setReference(body.appointment.id.slice(0, 8).toUpperCase());
     setBookingStatus(body.appointment.status === 'confirmado' ? 'confirmado' : 'solicitado');
+    setMpPaid(false);
+    setCreatedCheckout(
+      body.paymentId && body.checkoutToken
+        ? {
+            paymentId: body.paymentId,
+            amountCents: Number(body.paymentAmountCents || 0),
+            token: body.checkoutToken,
+          }
+        : null
+    );
     if (body.signedContractId && body.signedContractToken) {
       setSignedContractInfo({ id: body.signedContractId, token: body.signedContractToken });
     }
@@ -314,6 +402,16 @@ function AgendarContent() {
       return;
     }
     setReference(body.reference || (body.enrollmentId ? String(body.enrollmentId).slice(0, 8).toUpperCase() : 'GRUPO'));
+    setMpPaid(false);
+    setCreatedCheckout(
+      body.paymentId && body.checkoutToken
+        ? {
+            paymentId: body.paymentId,
+            amountCents: Number(body.paymentAmountCents || 0),
+            token: body.checkoutToken,
+          }
+        : null
+    );
     if (body.signedContractId && body.signedContractToken) {
       setSignedContractInfo({ id: body.signedContractId, token: body.signedContractToken });
     }
@@ -332,10 +430,98 @@ function AgendarContent() {
     if (step === 'revisao') setStep('dados');
   }
 
+  if (mpReturnState) {
+    const isFailure = mpReturnState.status === 'failure' && !mpReturnState.paid;
+    return (
+      <main className="booking-page">
+        <BookingHeader />
+        <section className="booking-success">
+          <div className="booking-success-main">
+            <div className="booking-success-head">
+              <span className="success-seal" style={{ background: mpReturnState.paid ? '#16a34a' : isFailure ? '#dc2626' : '#009ee3' }}>
+                <Check size={20} />
+              </span>
+              <div>
+                <span className="eyebrow">Retorno do Mercado Pago</span>
+                <h1>
+                  {mpReturnState.checking
+                    ? 'Verificando pagamento...'
+                    : mpReturnState.paid
+                    ? 'Pagamento confirmado!'
+                    : isFailure
+                    ? 'Pagamento não concluído'
+                    : 'Pagamento em processamento'}
+                </h1>
+              </div>
+            </div>
+
+            <div className="booking-success-summary">
+              <div className="summary-row">
+                <strong>Atendimento</strong>
+                <span>{mpReturnState.title}</span>
+              </div>
+              {mpReturnState.whenText && (
+                <div className="summary-row">
+                  <strong>Data e Horário</strong>
+                  <span>{mpReturnState.whenText}</span>
+                </div>
+              )}
+              {mpReturnState.amountCents > 0 && (
+                <div className="summary-row">
+                  <strong>Valor</strong>
+                  <span style={{ fontWeight: 800, color: '#0f766e' }}>{formatCurrency(mpReturnState.amountCents)}</span>
+                </div>
+              )}
+              <div className="summary-row">
+                <strong>Status</strong>
+                <span style={{ color: mpReturnState.paid ? '#15803d' : '#d97706', fontWeight: 800 }}>
+                  {mpReturnState.paid ? '✅ Pago via Mercado Pago' : '⏳ Aguardando confirmação'}
+                </span>
+              </div>
+              <div className="summary-row">
+                <strong>Código</strong>
+                <span className="summary-code">#{mpReturnState.reference}</span>
+              </div>
+            </div>
+
+            {!mpReturnState.paid && !mpReturnState.checking && (
+              <div style={{ marginTop: '14px' }}>
+                <MercadoPagoCheckoutBox
+                  paymentId={mpReturnState.paymentId}
+                  amountCents={mpReturnState.amountCents}
+                  apiEndpoint={`/api/public/payments/${mpReturnState.paymentId}/mercadopago`}
+                  checkoutToken={mpReturnState.token}
+                  initialMode={isFailure ? 'card' : 'pix'}
+                  autoStartPix={false}
+                  onPaymentConfirmed={() =>
+                    setMpReturnState((prev) => (prev ? { ...prev, paid: true } : null))
+                  }
+                />
+              </div>
+            )}
+
+            <div className="button-row booking-success-actions" style={{ marginTop: '16px' }}>
+              <Link href="/" className="btn btn-secondary">Voltar ao início</Link>
+              <Link href="/cliente?tab=agendamentos" className="btn btn-primary">
+                Ir para Área do Cliente <ChevronRight size={14} />
+              </Link>
+            </div>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
   if (bookingMode === 'grupo' && groupStep === 'sucesso' && selectedGroup) {
     const groupPriceReais = (selectedGroup.priceCents || 0) / 100;
+    const showGroupMp = Boolean(
+      mpConnected &&
+        createdCheckout &&
+        createdCheckout.amountCents > 0 &&
+        (paymentMethod === 'pix' || paymentMethod === 'cartao')
+    );
     const groupPixPayload =
-      paymentMethod === 'pix' && groupPriceReais > 0
+      !mpConnected && paymentMethod === 'pix' && groupPriceReais > 0
         ? generatePixCopiaECola({
             key: pixConfig.key,
             keyType: pixConfig.keyType,
@@ -346,24 +532,27 @@ function AgendarContent() {
           })
         : null;
     const groupPixQr = groupPixPayload ? getPixQrCodeImageUrl(groupPixPayload, 140) : null;
+    const hasSideCard = Boolean(showGroupMp || (groupPixPayload && groupPixQr));
 
     return (
       <main className="booking-page">
         <BookingHeader />
-        <section className={`booking-success ${groupPixPayload ? 'has-pix-layout' : ''}`}>
-          <div className={`booking-success-grid ${groupPixPayload ? 'has-pix' : ''}`}>
+        <section className={`booking-success ${hasSideCard ? 'has-pix-layout' : ''}`}>
+          <div className={`booking-success-grid ${hasSideCard ? 'has-pix' : ''}`}>
             {/* Coluna Principal: Detalhes e Ações */}
             <div className="booking-success-main">
               <div className="booking-success-head">
                 <span className="success-seal"><Check size={20} /></span>
                 <div>
-                  <span className="eyebrow">Inscrição registrada</span>
-                  <h1>Vaga reservada no grupo!</h1>
+                  <span className="eyebrow">{mpPaid ? 'Vaga confirmada' : 'Inscrição registrada'}</span>
+                  <h1>{mpPaid ? 'Pagamento confirmado!' : 'Vaga reservada no grupo!'}</h1>
                 </div>
               </div>
 
               <p className="booking-success-sub">
-                Sua vaga está reservada. O pedido já entrou no sistema com status <strong>Pendente</strong>.
+                {mpPaid
+                  ? 'Recebemos seu pagamento pelo Mercado Pago e sua vaga está 100% confirmada.'
+                  : <>Sua vaga está reservada. O pedido já entrou no sistema com status <strong>Pendente</strong>.</>}
               </p>
 
               <div className="booking-success-summary">
@@ -393,7 +582,9 @@ function AgendarContent() {
                 )}
                 <div className="summary-row">
                   <strong>Status do Pagamento</strong>
-                  <span style={{ color: '#d97706', fontWeight: 800 }}>⏳ Pendente de Confirmação</span>
+                  <span style={{ color: mpPaid ? '#15803d' : '#d97706', fontWeight: 800 }}>
+                    {mpPaid ? '✅ Pago via Mercado Pago' : '⏳ Pendente de Confirmação'}
+                  </span>
                 </div>
                 <div className="summary-row">
                   <strong>Código do Pedido</strong>
@@ -422,8 +613,37 @@ function AgendarContent() {
               </div>
             </div>
 
-            {/* Coluna Lateral: Card PIX Compacto */}
-            {groupPixPayload && groupPixQr && (
+            {showGroupMp && createdCheckout ? (
+              <div className="booking-pix-card">
+                <MercadoPagoCheckoutBox
+                  paymentId={createdCheckout.paymentId}
+                  amountCents={createdCheckout.amountCents}
+                  apiEndpoint={`/api/public/payments/${createdCheckout.paymentId}/mercadopago`}
+                  checkoutToken={createdCheckout.token}
+                  initialMode={paymentMethod === 'cartao' ? 'card' : 'pix'}
+                  autoStartPix={paymentMethod === 'pix'}
+                  onBeforeCardRedirect={() => {
+                    try {
+                      window.sessionStorage.setItem(
+                        'agendar_mp_checkout',
+                        JSON.stringify({
+                          paymentId: createdCheckout.paymentId,
+                          amountCents: createdCheckout.amountCents,
+                          reference,
+                          title: selectedGroup.title,
+                          whenText: `${selectedGroup.date.split('-').reverse().join('/')} · ${selectedGroup.startTime}`,
+                        })
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  onPaymentConfirmed={() => setMpPaid(true)}
+                />
+              </div>
+            ) : (
+              /* Coluna Lateral: Card PIX Estático (Fallback quando Gateway MP não conectado) */
+              groupPixPayload && groupPixQr && (
               <div className="booking-pix-card">
                 <div className="booking-pix-header">
                   <QrCode size={17} />
@@ -492,6 +712,7 @@ function AgendarContent() {
                   💡 Assim que a Camila confirmar o recebimento pelo painel, você receberá a notificação de confirmação no WhatsApp e por Push!
                 </span>
               </div>
+              )
             )}
           </div>
         </section>
@@ -500,11 +721,18 @@ function AgendarContent() {
   }
 
   if (step === 'sucesso') {
-    const confirmed = bookingStatus === 'confirmado';
+    const confirmed = bookingStatus === 'confirmado' || mpPaid;
     const indPriceCents = selectedTier?.priceCents ?? service?.priceCents ?? 0;
     const indPriceReais = indPriceCents / 100;
+    const showIndMp = Boolean(
+      mpConnected &&
+        !activePackage &&
+        createdCheckout &&
+        createdCheckout.amountCents > 0 &&
+        (paymentMethod === 'pix' || paymentMethod === 'cartao')
+    );
     const indPixPayload =
-      paymentMethod === 'pix' && indPriceReais > 0
+      !mpConnected && paymentMethod === 'pix' && indPriceReais > 0
         ? generatePixCopiaECola({
             key: pixConfig.key,
             keyType: pixConfig.keyType,
@@ -515,12 +743,13 @@ function AgendarContent() {
           })
         : null;
     const indPixQr = indPixPayload ? getPixQrCodeImageUrl(indPixPayload, 140) : null;
+    const hasSideCard = Boolean(showIndMp || (indPixPayload && indPixQr));
 
     return (
       <main className="booking-page">
         <BookingHeader />
-        <section className={`booking-success ${indPixPayload ? 'has-pix-layout' : ''}`}>
-          <div className={`booking-success-grid ${indPixPayload ? 'has-pix' : ''}`}>
+        <section className={`booking-success ${hasSideCard ? 'has-pix-layout' : ''}`}>
+          <div className={`booking-success-grid ${hasSideCard ? 'has-pix' : ''}`}>
             {/* Coluna Principal: Detalhes e Ações */}
             <div className="booking-success-main">
               <div className="booking-success-head">
@@ -568,10 +797,14 @@ function AgendarContent() {
                     <span style={{ fontWeight: 800, color: '#0f766e' }}>{formatCurrency(indPriceCents)}</span>
                   </div>
                 )}
-                <div className="summary-row">
-                  <strong>Status do Pagamento</strong>
-                  <span style={{ color: '#d97706', fontWeight: 800 }}>⏳ Pendente de Confirmação</span>
-                </div>
+                {!activePackage && indPriceCents > 0 && (
+                  <div className="summary-row">
+                    <strong>Status do Pagamento</strong>
+                    <span style={{ color: mpPaid ? '#15803d' : '#d97706', fontWeight: 800 }}>
+                      {mpPaid ? '✅ Pago via Mercado Pago' : '⏳ Pendente de Confirmação'}
+                    </span>
+                  </div>
+                )}
                 <div className="summary-row">
                   <strong>Código</strong>
                   <span className="summary-code">#{reference}</span>
@@ -599,8 +832,40 @@ function AgendarContent() {
               </div>
             </div>
 
-            {/* Coluna Lateral: Card PIX Compacto */}
-            {indPixPayload && indPixQr && (
+            {showIndMp && createdCheckout ? (
+              <div className="booking-pix-card">
+                <MercadoPagoCheckoutBox
+                  paymentId={createdCheckout.paymentId}
+                  amountCents={createdCheckout.amountCents}
+                  apiEndpoint={`/api/public/payments/${createdCheckout.paymentId}/mercadopago`}
+                  checkoutToken={createdCheckout.token}
+                  initialMode={paymentMethod === 'cartao' ? 'card' : 'pix'}
+                  autoStartPix={paymentMethod === 'pix'}
+                  onBeforeCardRedirect={() => {
+                    try {
+                      window.sessionStorage.setItem(
+                        'agendar_mp_checkout',
+                        JSON.stringify({
+                          paymentId: createdCheckout.paymentId,
+                          amountCents: createdCheckout.amountCents,
+                          reference,
+                          title: service?.name || 'Sessão Integrativa',
+                          whenText: `${date.split('-').reverse().join('/')} às ${time}`,
+                        })
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  onPaymentConfirmed={() => {
+                    setMpPaid(true);
+                    setBookingStatus('confirmado');
+                  }}
+                />
+              </div>
+            ) : (
+              /* Coluna Lateral: Card PIX Compacto (Fallback) */
+              indPixPayload && indPixQr && (
               <div className="booking-pix-card">
                 <div className="booking-pix-header">
                   <QrCode size={17} />
@@ -669,6 +934,7 @@ function AgendarContent() {
                   💡 Assim que a Camila confirmar o recebimento pelo painel, você receberá a notificação de confirmação no WhatsApp e por Push!
                 </span>
               </div>
+              )
             )}
           </div>
         </section>
@@ -1188,10 +1454,37 @@ function AgendarContent() {
                           fontWeight: 600,
                         }}
                       >
-                        <MessageCircle size={16} style={{ flexShrink: 0, color: '#16a34a' }} />
-                        <span>
-                          Chave PIX e botão de enviar comprovante no WhatsApp da Camila <strong>(48) 99928-7685</strong> serão exibidos na próxima tela.
-                        </span>
+                        {mpConnected ? (
+                          <>
+                            <QrCode size={16} style={{ flexShrink: 0, color: '#059669' }} />
+                            <span>
+                              O QR Code PIX do Mercado Pago será gerado na próxima tela com confirmação automática instantânea.
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <MessageCircle size={16} style={{ flexShrink: 0, color: '#16a34a' }} />
+                            <span>
+                              Chave PIX e botão de enviar comprovante no WhatsApp da Camila <strong>(48) 99928-7685</strong> serão exibidos na próxima tela.
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {mpConnected && paymentMethod === 'cartao' && (
+                      <div
+                        style={{
+                          marginTop: '8px',
+                          padding: '8px 12px',
+                          borderRadius: '10px',
+                          background: '#f0f9ff',
+                          border: '1px solid #bae6fd',
+                          fontSize: '0.78rem',
+                          color: '#0369a1',
+                          fontWeight: 600,
+                        }}
+                      >
+                        Na próxima tela você poderá concluir o pagamento no Cartão de Crédito ou Débito via Mercado Pago.
                       </div>
                     )}
                   </div>
@@ -1605,13 +1898,44 @@ function AgendarContent() {
                             fontWeight: 600,
                           }}
                         >
-                          <MessageCircle size={16} style={{ flexShrink: 0, color: '#16a34a' }} />
-                          <span>
-                            Chave PIX e botão de enviar comprovante no WhatsApp da Camila <strong>(48) 99928-7685</strong> serão exibidos na próxima tela.
-                          </span>
+                          {mpConnected ? (
+                            <>
+                              <QrCode size={16} style={{ flexShrink: 0, color: '#059669' }} />
+                              <span>
+                                O QR Code PIX do Mercado Pago será gerado na próxima tela com confirmação automática instantânea.
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <MessageCircle size={16} style={{ flexShrink: 0, color: '#16a34a' }} />
+                              <span>
+                                Chave PIX e botão de enviar comprovante no WhatsApp da Camila <strong>(48) 99928-7685</strong> serão exibidos na próxima tela.
+                              </span>
+                            </>
+                          )}
                         </div>
                       )}
-                      <span className="form-hint">O pagamento é realizado no dia do atendimento.</span>
+                      {mpConnected && paymentMethod === 'cartao' && (
+                        <div
+                          style={{
+                            marginTop: '8px',
+                            padding: '8px 12px',
+                            borderRadius: '10px',
+                            background: '#f0f9ff',
+                            border: '1px solid #bae6fd',
+                            fontSize: '0.78rem',
+                            color: '#0369a1',
+                            fontWeight: 600,
+                          }}
+                        >
+                          Na próxima tela você poderá concluir o pagamento no Cartão de Crédito ou Débito via Mercado Pago.
+                        </div>
+                      )}
+                      <span className="form-hint">
+                        {mpConnected && (paymentMethod === 'pix' || paymentMethod === 'cartao')
+                          ? 'Você finalizará o pagamento logo após confirmar a reserva.'
+                          : 'O pagamento é realizado no dia do atendimento.'}
+                      </span>
                     </div>
                   )}
                   <label className="privacy-check" style={{ marginBottom: '8px' }}>

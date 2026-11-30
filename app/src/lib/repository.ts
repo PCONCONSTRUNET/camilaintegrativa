@@ -27,6 +27,7 @@ import { recordAuditLog } from './audit';
 import { hashPassword, verifyPassword } from './auth';
 import { dateKeyInClinicTimeZone, localDateBounds, timeKeyInClinicTimeZone, weekdayForLocalDate, zonedDateTimeToUtc } from './time';
 import { getClinicPixConfig } from './pix-settings';
+import { getMercadoPagoPublicStatus } from './mercadopago';
 import { listClientContracts } from './contracts';
 import type { z } from 'zod';
 import type {
@@ -5211,6 +5212,7 @@ export async function getClientPortalData(clientId: string) {
     payments,
     packages,
     pixConfig: await getClinicPixConfig(),
+    mercadopago: await getMercadoPagoPublicStatus(),
   };
 }
 

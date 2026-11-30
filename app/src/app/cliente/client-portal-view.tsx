@@ -59,6 +59,10 @@ import {
   CLINIC_PIX_CONFIG,
   type ClinicPixConfig,
 } from '@/lib/pix';
+import {
+  MercadoPagoCheckoutBox,
+  type MercadoPagoConfirmedInfo,
+} from '@/components/mercadopago-checkout-box';
 
 function getPortalMethodInfo(m: string) {
   const clean = (m || 'pix').toLowerCase();
@@ -323,6 +327,12 @@ export type PortalData = {
   payments: PaymentItem[];
   packages: PackageItem[];
   pixConfig?: ClinicPixConfig;
+  mercadopago?: {
+    connected: boolean;
+    provider: 'mercadopago' | null;
+    pixEnabled: boolean;
+    cardEnabled: boolean;
+  };
   goals?: Array<{
     id: string;
     title: string;
@@ -943,6 +953,88 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
   const [portalActionNotice, setPortalActionNotice] = useState<string | null>(null);
   const [cancelingAptId, setCancelingAptId] = useState<string | null>(null);
   const { confirmDialog, alertDialog, dialogNode } = useConfirmDialog();
+
+  const applyConfirmedPaymentLocally = (pay: PaymentItem, info: MercadoPagoConfirmedInfo, noteText: string) => {
+    const paidAtIso = info.paidAt || new Date().toISOString();
+    const updatedPay: PaymentItem = {
+      ...pay,
+      paidAmountCents: Math.min(pay.amountCents, (pay.paidAmountCents ?? 0) + info.paidAmountCents),
+      remainingAmountCents: Math.max(
+        0,
+        (pay.remainingAmountCents ?? Math.max(0, pay.amountCents - (pay.paidAmountCents ?? 0))) - info.paidAmountCents
+      ),
+      status: 'pago',
+      paymentMethod: info.paymentMethod || 'pix',
+      paidAt: paidAtIso,
+      transactions: [
+        ...(pay.transactions || []),
+        {
+          id: `mp-${Date.now()}`,
+          amountCents: info.paidAmountCents,
+          paymentMethod: info.paymentMethod || 'pix',
+          paidAt: paidAtIso,
+          notes: noteText,
+        },
+      ],
+    };
+
+    setData((prev) => ({
+      ...prev,
+      payments: (prev.payments || []).map((item) => (item.id === pay.id ? updatedPay : item)),
+    }));
+    return updatedPay;
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const mpReturn = params.get('mp_return');
+    const mpPaymentInvoiceId = params.get('paymentId');
+    const mpCollectionId = params.get('payment_id') || params.get('collection_id');
+    if (!mpReturn || !mpPaymentInvoiceId) return;
+
+    setActiveTabState('pagamentos');
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.set('tab', 'pagamentos');
+    ['mp_return', 'paymentId', 'collection_id', 'collection_status', 'payment_id', 'status', 'external_reference', 'payment_type', 'merchant_order_id', 'preference_id', 'site_id', 'processing_mode', 'merchant_account_id'].forEach((k) =>
+      cleanUrl.searchParams.delete(k)
+    );
+    window.history.replaceState({}, '', cleanUrl.toString());
+
+    const syncUrl = new URL(`/api/client/payments/${encodeURIComponent(mpPaymentInvoiceId)}/mercadopago`, window.location.origin);
+    if (mpCollectionId) syncUrl.searchParams.set('mpPaymentId', mpCollectionId);
+
+    fetch(syncUrl.toString(), { cache: 'no-store' })
+      .then((r) => r.json().catch(() => null))
+      .then((syncData) => {
+        if (syncData?.paid) {
+          setPortalActionNotice(
+            `✅ Pagamento de ${formatCurrency(syncData.paidAmountCents || 0)} confirmado pelo Mercado Pago!`
+          );
+          setData((prev) => ({
+            ...prev,
+            payments: (prev.payments || []).map((item) =>
+              item.id === mpPaymentInvoiceId
+                ? {
+                    ...item,
+                    paidAmountCents: syncData.paidAmountCents ?? item.amountCents,
+                    remainingAmountCents: 0,
+                    status: 'pago',
+                    paymentMethod: syncData.paymentMethod || item.paymentMethod,
+                    paidAt: syncData.paidAt || new Date().toISOString(),
+                  }
+                : item
+            ),
+          }));
+          router.refresh();
+        } else if (mpReturn === 'failure') {
+          setPortalActionNotice('O pagamento no Mercado Pago não foi concluído. Você pode tentar novamente quando quiser.');
+        } else {
+          setPortalActionNotice('Pagamento em processamento no Mercado Pago. Assim que confirmar, o recibo será liberado automaticamente.');
+        }
+      })
+      .catch(() => null);
+  }, [router]);
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -2118,7 +2210,7 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
                                       boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)',
                                     }}
                                   >
-                                    <QrCode size={11} /> Pagar PIX
+                                    <QrCode size={11} /> {data.mercadopago?.connected ? 'Pagar Online' : 'Pagar PIX'}
                                   </button>
                                 </div>
                               ) : (
@@ -3557,7 +3649,7 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
                                   boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)',
                                 }}
                               >
-                                <QrCode size={12} /> Pagar com PIX
+                                <QrCode size={12} /> {data.mercadopago?.connected ? 'Pagar PIX ou Cartão' : 'Pagar com PIX'}
                               </button>
                             )}
                             <button
@@ -4577,7 +4669,7 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
                       width: '100%',
                       padding: '11px 16px',
                       borderRadius: '12px',
-                      background: '#16a34a',
+                      background: data.mercadopago?.connected ? '#009ee3' : '#16a34a',
                       color: '#ffffff',
                       border: 'none',
                       fontWeight: 800,
@@ -4587,11 +4679,13 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
                       alignItems: 'center',
                       justifyContent: 'center',
                       gap: '8px',
-                      boxShadow: '0 4px 12px rgba(22, 163, 74, 0.25)',
+                      boxShadow: data.mercadopago?.connected
+                        ? '0 4px 12px rgba(0, 158, 227, 0.25)'
+                        : '0 4px 12px rgba(22, 163, 74, 0.25)',
                     }}
                   >
                     <QrCode size={16} />
-                    Pagar com PIX (QR Code & Copia e Cola)
+                    {data.mercadopago?.connected ? 'Pagar Agora (PIX ou Cartão)' : 'Pagar com PIX (QR Code & Copia e Cola)'}
                   </button>
                 </div>
               )}
@@ -4720,10 +4814,12 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
                   </div>
                   <div>
                     <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#0f172a' }}>
-                      Pagamento via PIX
+                      {data.mercadopago?.connected ? 'Quitar Fatura Online' : 'Pagamento via PIX'}
                     </h3>
                     <p style={{ margin: 0, fontSize: '0.74rem', color: '#64748b' }}>
-                      QR Code e PIX Copia e Cola
+                      {data.mercadopago?.connected
+                        ? 'PIX instantâneo ou Cartão via Mercado Pago'
+                        : 'QR Code e PIX Copia e Cola'}
                     </p>
                   </div>
                 </div>
@@ -4780,6 +4876,31 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
                   </div>
                 </div>
 
+                {data.mercadopago?.connected ? (
+                  <MercadoPagoCheckoutBox
+                    paymentId={portalPixModal.id}
+                    amountCents={remCents}
+                    apiEndpoint={`/api/client/payments/${portalPixModal.id}/mercadopago`}
+                    initialMode={portalPixModal.paymentMethod?.includes('cartao') ? 'card' : 'pix'}
+                    autoStartPix={true}
+                    onPaymentConfirmed={(info) => {
+                      const updatedPay = applyConfirmedPaymentLocally(
+                        portalPixModal,
+                        info,
+                        'Pagamento automático aprovado via Mercado Pago'
+                      );
+                      setPortalActionNotice(
+                        `✅ Pagamento de ${formatCurrency(remCents)} confirmado pelo Mercado Pago!`
+                      );
+                      router.refresh();
+                      setTimeout(() => {
+                        setPortalPixModal(null);
+                        setPortalReceiptModal(updatedPay);
+                      }, 1500);
+                    }}
+                  />
+                ) : (
+                  <>
                 {/* QR Code */}
                 <div
                   style={{
@@ -4969,6 +5090,8 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
                     {portalPayLoading ? 'Identificando pagamento...' : 'Enviar Comprovante no WhatsApp'}
                   </button>
                 </div>
+                  </>
+                )}
               </div>
 
               {/* Rodapé do Modal */}
@@ -5375,7 +5498,7 @@ export default function ClientPortalView({ initialData }: { initialData: PortalD
                       transition: 'all 0.15s ease',
                     }}
                   >
-                    <QrCode size={18} /> Pagar via PIX Agora ({formatCurrency(pendingPayment.remainingAmountCents || pendingPayment.amountCents)})
+                    <QrCode size={18} /> {data.mercadopago?.connected ? 'Pagar Agora (PIX ou Cartão)' : 'Pagar via PIX Agora'} ({formatCurrency(pendingPayment.remainingAmountCents || pendingPayment.amountCents)})
                   </button>
                 )}
 

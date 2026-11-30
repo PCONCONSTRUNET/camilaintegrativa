@@ -12,6 +12,7 @@ import {
   CreditCard,
   Database,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderDown,
@@ -45,15 +46,6 @@ import {
   WhatsappTemplatesMap,
   WhatsappTriggerType,
 } from '@/lib/whatsapp-templates';
-import {
-  DEFAULT_CLINIC_PIX_CONFIG,
-  type ClinicPixConfig,
-  type PixKeyType,
-  generatePixCopiaECola,
-  getPixQrCodeImageUrl,
-  formatPixKeyDisplay,
-  formatPixKeyForBacen,
-} from '@/lib/pix';
 import { useConfirmDialog } from '@/components/confirm-dialog';
 import { getInstantCache, setInstantCache } from '@/lib/client-cache';
 
@@ -207,6 +199,28 @@ type ClinicBackupSummary = {
   };
 };
 
+type MercadoPagoAdminStatus = {
+  platformConfigured: boolean;
+  pkceEnabled: boolean;
+  redirectUri: string;
+  webhookUrl: string;
+  connection: {
+    connected: boolean;
+    mpUserId: string | null;
+    mpNickname: string | null;
+    mpEmail: string | null;
+    mpFirstName: string | null;
+    mpLastName: string | null;
+    publicKey: string | null;
+    liveMode: boolean;
+    expiresAt: string | null;
+    connectedAt: string | null;
+    disconnectedAt: string | null;
+    lastWebhookAt: string | null;
+    updatedAt: string | null;
+  };
+};
+
 export default function ConfiguracoesPage() {
   const cachedData = getInstantCache<any>('admin_whatsapp_settings', null);
   const [loading, setLoading] = useState(() => !cachedData);
@@ -215,10 +229,12 @@ export default function ConfiguracoesPage() {
   const [checkingOverdue, setCheckingOverdue] = useState(false);
   const [sendingTest, setSendingTest] = useState<WhatsappTriggerType | 'global' | null>(null);
 
-  const [activeSection, setActiveSection] = useState<'todos' | 'pix' | 'lembretes' | 'api' | 'historico' | 'backup'>('todos');
-  const [pixConfig, setPixConfig] = useState<ClinicPixConfig>(DEFAULT_CLINIC_PIX_CONFIG);
-  const [pixSaving, setPixSaving] = useState(false);
-  const [pixCopied, setPixCopied] = useState(false);
+  const [activeSection, setActiveSection] = useState<'todos' | 'gateway' | 'lembretes' | 'api' | 'historico' | 'backup'>('todos');
+  const [mpStatus, setMpStatus] = useState<MercadoPagoAdminStatus | null>(null);
+  const [mpLoading, setMpLoading] = useState(true);
+  const [mpBusy, setMpBusy] = useState(false);
+  const [mpSetupModalOpen, setMpSetupModalOpen] = useState(false);
+  const [copiedSetupKey, setCopiedSetupKey] = useState<'redirect' | 'webhook' | null>(null);
   const [activeTriggerTab, setActiveTriggerTab] = useState<WhatsappTriggerType>('sessao_agendada');
   const [showApiKey, setShowApiKey] = useState(false);
   const [showPayloadExample, setShowPayloadExample] = useState(false);
@@ -338,33 +354,102 @@ export default function ConfiguracoesPage() {
     }
   }, [showToast]);
 
+  const loadMercadoPagoStatus = useCallback(async () => {
+    setMpLoading(true);
+    try {
+      const res = await fetch('/api/admin/mercadopago', { cache: 'no-store' });
+      const data = await res.json();
+      if (res.ok) {
+        setMpStatus(data);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setMpLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadSettings();
-    fetch('/api/admin/pix-settings')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.config) setPixConfig(d.config);
-      })
-      .catch(() => {});
-  }, [loadSettings]);
+    void loadMercadoPagoStatus();
+  }, [loadSettings, loadMercadoPagoStatus]);
 
-  const handleSavePix = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setPixSaving(true);
+  useEffect(() => {
     try {
-      const res = await fetch('/api/admin/pix-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(pixConfig),
-      });
+      const params = new URLSearchParams(window.location.search);
+      const sec = params.get('section');
+      const mpCallbackStatus = params.get('mp_status');
+      const mpReason = params.get('mp_reason');
+
+      if (sec === 'gateway' || sec === 'pix' || mpCallbackStatus) {
+        setActiveSection('gateway');
+      } else if (sec === 'lembretes' || sec === 'api' || sec === 'historico' || sec === 'backup' || sec === 'todos') {
+        setActiveSection(sec);
+      }
+
+      if (mpCallbackStatus) {
+        if (mpCallbackStatus === 'connected') {
+          showToast('success', '✓ Conta Mercado Pago conectada com sucesso! PIX automático e Cartão já estão ativos.');
+          void loadMercadoPagoStatus();
+        } else if (mpCallbackStatus === 'cancelled') {
+          showToast('info', 'Autorização com o Mercado Pago cancelada. Nenhuma alteração foi feita.');
+        } else {
+          const friendlyReason =
+            mpReason === 'platform_not_configured'
+              ? 'Faltam as variáveis MERCADOPAGO_CLIENT_ID e MERCADOPAGO_CLIENT_SECRET na Vercel para liberar a conexão em 1 clique.'
+              : mpReason === 'invalid_state'
+              ? 'Sessão de conexão expirada por segurança. Tente clicar em Conectar novamente.'
+              : mpReason || 'Não foi possível concluir a conexão com o Mercado Pago.';
+          showToast('error', friendlyReason);
+          if (mpReason === 'platform_not_configured') {
+            setMpSetupModalOpen(true);
+          }
+        }
+
+        const cleanUrl = sec ? `${window.location.pathname}?section=${encodeURIComponent(sec)}` : window.location.pathname;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+  }, [loadMercadoPagoStatus, showToast]);
+
+  const handleConnectMercadoPago = () => {
+    if (mpStatus && !mpStatus.platformConfigured) {
+      setMpSetupModalOpen(true);
+      return;
+    }
+    setMpBusy(true);
+    window.location.href = `/api/admin/mercadopago/connect?returnTo=${encodeURIComponent('/admin/configuracoes?section=gateway')}`;
+  };
+
+  const handleDisconnectMercadoPago = async () => {
+    const accountLabel =
+      mpStatus?.connection.mpNickname ||
+      mpStatus?.connection.mpEmail ||
+      mpStatus?.connection.mpUserId ||
+      'Conta Mercado Pago';
+    const { confirmed } = await confirmDialog({
+      title: 'Desconectar Mercado Pago',
+      description: 'Deseja desconectar esta conta Mercado Pago? Os clientes deixarão de receber cobranças automáticas de PIX e Cartão por este gateway até você reconectar.',
+      highlightText: accountLabel,
+      confirmLabel: 'Sim, desconectar',
+      cancelLabel: 'Manter conectado',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+
+    setMpBusy(true);
+    try {
+      const res = await fetch('/api/admin/mercadopago', { method: 'DELETE' });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao salvar chave PIX.');
-      setPixConfig(data.config);
-      showToast('success', '✓ Chave PIX e dados de recebimento atualizados com sucesso!');
+      if (!res.ok) throw new Error(data.error || 'Erro ao desconectar Mercado Pago.');
+      setMpStatus(data);
+      showToast('info', 'Mercado Pago desconectado com sucesso.');
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Erro ao salvar chave PIX.');
+      showToast('error', err instanceof Error ? err.message : 'Erro ao desconectar Mercado Pago.');
     } finally {
-      setPixSaving(false);
+      setMpBusy(false);
     }
   };
 
@@ -787,10 +872,11 @@ export default function ConfiguracoesPage() {
   );
 
   return (
-    <div style={{ padding: '20px 20px 60px', maxWidth: '1260px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+    <div className="cfg-page">
       {/* Toast Flutuante */}
       {feedback && (
         <div
+          className="cfg-toast"
           style={{
             position: 'fixed',
             bottom: '24px',
@@ -821,6 +907,7 @@ export default function ConfiguracoesPage() {
 
       {/* CABEÇALHO PRINCIPAL */}
       <div
+        className="cfg-hero"
         style={{
           background: 'linear-gradient(135deg, #0f2937 0%, #1a3a4a 100%)',
           borderRadius: '22px',
@@ -834,21 +921,19 @@ export default function ConfiguracoesPage() {
           boxShadow: '0 12px 32px rgba(15, 41, 55, 0.16)',
         }}
       >
-        <div style={{ maxWidth: '680px' }}>
+        <div style={{ maxWidth: '680px', minWidth: 0 }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'rgba(255,255,255,0.12)', padding: '5px 12px', borderRadius: '999px', fontSize: '0.73rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: '10px', color: '#f3d078' }}>
-            <BellRing size={14} /> Central de Automação & Mensageria WhatsApp
+            <BellRing size={14} /> Central da Clínica, Gateway & Automação
           </div>
           <h1 style={{ fontSize: '1.55rem', fontWeight: 800, margin: '0 0 6px', letterSpacing: '-0.02em', color: '#ffffff' }}>
-            Configurações de Lembretes Automáticos & API
+            Configurações de Recebimentos, WhatsApp & Backup
           </h1>
           <p style={{ margin: 0, fontSize: '0.88rem', color: 'rgba(255,255,255,0.82)', lineHeight: 1.5 }}>
-            Conecte sua API de WhatsApp e personalize as mensagens automáticas de <strong>Sessão Agendada</strong>,{' '}
-            <strong>Lembrete 24h Antes</strong>, <strong>Agendamento Cancelado</strong>,{' '}
-            <strong>Pagamento Identificado</strong> e <strong>Vencimento de Fatura (Chave PIX)</strong>.
+            Conecte o <strong>Mercado Pago</strong> com 1 clique para receber via PIX e Cartão automaticamente, além de gerenciar disparos no WhatsApp e backup LGPD.
           </p>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <div className="cfg-hero-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <button
             type="button"
             onClick={handleRun24hCheck}
@@ -868,7 +953,7 @@ export default function ConfiguracoesPage() {
             }}
           >
             <RefreshCw size={15} className={checking24h ? 'animate-spin' : ''} />
-            {checking24h ? 'Verificando fila 24h...' : `Verificar Fila 24h (${upcoming24hCount})`}
+            {checking24h ? 'Verificando 24h...' : `Fila 24h (${upcoming24hCount})`}
           </button>
 
           <button
@@ -890,11 +975,12 @@ export default function ConfiguracoesPage() {
             }}
           >
             <Receipt size={15} className={checkingOverdue ? 'animate-spin' : ''} />
-            {checkingOverdue ? 'Verificando faturas...' : `Verificar Vencimentos (${overdueInvoicesCount})`}
+            {checkingOverdue ? 'Verificando...' : `Vencimentos (${overdueInvoicesCount})`}
           </button>
 
           <button
             type="button"
+            className="cfg-hero-save-btn"
             onClick={handleSaveAll}
             disabled={saving}
             style={{
@@ -913,13 +999,14 @@ export default function ConfiguracoesPage() {
             }}
           >
             <Save size={16} />
-            {saving ? 'Salvando...' : 'Salvar Todas as Configurações'}
+            {saving ? 'Salvando...' : 'Salvar Configurações'}
           </button>
         </div>
       </div>
 
       {/* RESUMO DE STATUS RÁPIDO + NAVEGAÇÃO ESTILO iOS */}
       <div
+        className="cfg-nav-bar"
         style={{
           display: 'flex',
           justifyContent: 'space-between',
@@ -935,6 +1022,7 @@ export default function ConfiguracoesPage() {
       >
         {/* iOS Segmented Control */}
         <div
+          className="cfg-tabs-scroll"
           style={{
             display: 'inline-flex',
             background: '#f1f5f9',
@@ -946,11 +1034,11 @@ export default function ConfiguracoesPage() {
         >
           {[
             { id: 'todos', label: 'Visão Completa', icon: Settings2 },
-            { id: 'pix', label: 'Chave PIX da Clínica', icon: QrCode },
-            { id: 'lembretes', label: `Mensagens Automáticas (${activeTriggersCount}/${TRIGGER_ORDER.length})`, icon: MessageSquare },
-            { id: 'api', label: 'Conexão API WhatsApp', icon: Webhook },
-            { id: 'historico', label: `Histórico de Envios (${logs.length})`, icon: History },
-            { id: 'backup', label: 'Backup & Segurança', icon: ShieldCheck },
+            { id: 'gateway', label: 'Gateway Mercado Pago', icon: CreditCard },
+            { id: 'lembretes', label: `Mensagens (${activeTriggersCount}/${TRIGGER_ORDER.length})`, icon: MessageSquare },
+            { id: 'api', label: 'API WhatsApp', icon: Webhook },
+            { id: 'historico', label: `Histórico (${logs.length})`, icon: History },
+            { id: 'backup', label: 'Backup & LGPD', icon: ShieldCheck },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeSection === tab.id;
@@ -958,6 +1046,7 @@ export default function ConfiguracoesPage() {
               <button
                 key={tab.id}
                 type="button"
+                className="cfg-tab-btn"
                 onClick={() => setActiveSection(tab.id as typeof activeSection)}
                 style={{
                   background: active ? '#ffffff' : 'transparent',
@@ -975,15 +1064,37 @@ export default function ConfiguracoesPage() {
                   transition: 'all 0.15s ease',
                 }}
               >
-                <Icon size={14} />
-                {tab.label}
+                <Icon size={14} style={{ flexShrink: 0 }} />
+                <span>{tab.label}</span>
               </button>
             );
           })}
         </div>
 
         {/* Status Pills */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <div className="cfg-status-pills" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '999px',
+              fontSize: '0.76rem',
+              fontWeight: 700,
+              background: mpStatus?.connection.connected ? '#e0f2fe' : '#f8fafc',
+              color: mpStatus?.connection.connected ? '#0369a1' : '#64748b',
+              border: `1px solid ${mpStatus?.connection.connected ? '#7dd3fc' : '#cbd5e1'}`,
+            }}
+          >
+            <CreditCard size={13} />
+            {mpLoading
+              ? 'Verificando Gateway...'
+              : mpStatus?.connection.connected
+              ? 'Mercado Pago Conectado'
+              : 'Mercado Pago Desconectado'}
+          </span>
+
           <span
             style={{
               display: 'inline-flex',
@@ -1024,39 +1135,40 @@ export default function ConfiguracoesPage() {
             }}
           >
             <Zap size={13} />
-            {apiBaseUrl.trim() ? 'API Privada Contabo Conectada' : 'Modo Simulação (Aguardando URL da API Contabo)'}
+            {apiBaseUrl.trim() ? 'API WhatsApp Conectada' : 'WhatsApp sem URL'}
           </span>
         </div>
       </div>
 
       {/* =====================================================================
-          SEÇÃO: CHAVE PIX DA CLÍNICA & RECEBIMENTOS ONLINE
+          SEÇÃO: GATEWAY DE PAGAMENTO MERCADO PAGO (CONEXÃO EM 1 CLIQUE)
          ===================================================================== */}
-      {(activeSection === 'todos' || activeSection === 'pix') && (() => {
-        const previewPayload = generatePixCopiaECola({
-          key: pixConfig.key,
-          keyType: pixConfig.keyType,
-          name: pixConfig.recipientName,
-          city: pixConfig.city,
-          amount: 150.0,
-          txid: '***',
-        });
-        const previewQr = getPixQrCodeImageUrl(previewPayload, 180);
+      {(activeSection === 'todos' || activeSection === 'gateway') && (() => {
+        const isConnected = Boolean(mpStatus?.connection.connected);
+        const displayName =
+          [mpStatus?.connection.mpFirstName, mpStatus?.connection.mpLastName]
+            .filter(Boolean)
+            .join(' ')
+            .trim() ||
+          mpStatus?.connection.mpNickname ||
+          'Conta Autorizada';
 
         return (
           <section
+            className="cfg-section-card"
             style={{
               background: '#ffffff',
               borderRadius: '20px',
-              border: '1.5px solid #10b981',
+              border: isConnected ? '1.5px solid #0284c7' : '1.5px solid #009ee3',
               padding: '24px',
-              boxShadow: '0 4px 20px rgba(16, 185, 129, 0.06)',
+              boxShadow: '0 4px 20px rgba(0, 158, 227, 0.08)',
               display: 'flex',
               flexDirection: 'column',
               gap: '20px',
             }}
           >
             <div
+              className="cfg-section-head"
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
@@ -1067,367 +1179,397 @@ export default function ConfiguracoesPage() {
                 paddingBottom: '16px',
               }}
             >
-              <div style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: '14px', alignItems: 'center', minWidth: 0 }}>
                 <div
                   style={{
-                    width: '46px',
-                    height: '46px',
+                    width: '48px',
+                    height: '48px',
                     borderRadius: '14px',
-                    background: '#ecfdf5',
-                    color: '#059669',
+                    background: 'linear-gradient(135deg, #009ee3 0%, #007eb5 100%)',
+                    color: '#ffffff',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    border: '1px solid #a7f3d0',
+                    flexShrink: 0,
+                    boxShadow: '0 6px 16px rgba(0, 158, 227, 0.25)',
                   }}
                 >
-                  <QrCode size={24} />
+                  <CreditCard size={24} />
                 </div>
-                <div>
-                  <h3 style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0f172a', margin: 0 }}>
-                    Chave PIX da Clínica & Recebimentos Online
-                  </h3>
-                  <p style={{ fontSize: '0.84rem', color: '#64748b', margin: '4px 0 0' }}>
-                    Configure os dados bancários do PIX da clínica. As informações são usadas para gerar o QR Code dinâmico no Agendamento Online e no Portal do Paciente.
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0f172a', margin: 0 }}>
+                      Gateway de Pagamentos — Mercado Pago
+                    </h2>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '3px 10px',
+                        borderRadius: '999px',
+                        fontSize: '0.72rem',
+                        fontWeight: 800,
+                        background: isConnected ? '#dcfce7' : '#eff6ff',
+                        color: isConnected ? '#166534' : '#0369a1',
+                        border: `1px solid ${isConnected ? '#86efac' : '#bae6fd'}`,
+                      }}
+                    >
+                      {isConnected ? (
+                        <>
+                          <CheckCircle2 size={12} /> Conectado (1 Clique)
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={12} /> Sem precisar copiar tokens
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <p style={{ fontSize: '0.84rem', color: '#64748b', margin: '4px 0 0', lineHeight: 1.45 }}>
+                    Conecte a conta Mercado Pago da clínica apenas autorizando o acesso — sem digitar chaves ou tokens. Os pacientes pagam com{' '}
+                    <strong>PIX automático</strong> ou <strong>Cartão</strong> e o financeiro dá baixa na hora.
                   </p>
                 </div>
               </div>
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  background: '#f0fdf4',
-                  color: '#166534',
-                  border: '1px solid #bbf7d0',
-                  padding: '5px 12px',
-                  borderRadius: '999px',
-                  fontSize: '0.75rem',
-                  fontWeight: 700,
-                }}
-              >
-                <CheckCircle2 size={13} /> Chave Ativa no Agendamento
-              </span>
+
+              <div className="cfg-btn-group" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="cfg-btn-full-mobile"
+                  onClick={() => void loadMercadoPagoStatus()}
+                  disabled={mpLoading || mpBusy}
+                  style={{
+                    background: '#f8fafc',
+                    color: '#334155',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '999px',
+                    padding: '9px 14px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <RefreshCw size={14} className={mpLoading ? 'animate-spin' : ''} />
+                  Atualizar Status
+                </button>
+              </div>
             </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                gap: '24px',
-                alignItems: 'start',
-              }}
-            >
-              {/* Formulário de Configuração */}
-              <form onSubmit={handleSavePix} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '8px' }}>
-                    Tipo de Chave PIX
-                  </label>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    {[
-                      { type: 'telefone', label: 'Telefone Celular' },
-                      { type: 'cpf', label: 'CPF' },
-                      { type: 'cnpj', label: 'CNPJ' },
-                      { type: 'email', label: 'E-mail' },
-                      { type: 'aleatoria', label: 'Chave Aleatória (EVP)' },
-                    ].map((item) => {
-                      const isSel = pixConfig.keyType === item.type;
-                      return (
-                        <button
-                          key={item.type}
-                          type="button"
-                          onClick={() => {
-                            setPixConfig((prev) => ({
-                              ...prev,
-                              keyType: item.type as PixKeyType,
-                            }));
-                          }}
-                          style={{
-                            padding: '6px 12px',
-                            borderRadius: '8px',
-                            fontSize: '0.78rem',
-                            fontWeight: isSel ? 700 : 500,
-                            background: isSel ? '#059669' : '#f8fafc',
-                            color: isSel ? '#ffffff' : '#475569',
-                            border: `1px solid ${isSel ? '#059669' : '#cbd5e1'}`,
-                            cursor: 'pointer',
-                            transition: 'all 0.15s ease',
-                          }}
-                        >
-                          {item.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                    Chave PIX
-                  </label>
-                  <input
-                    type="text"
-                    value={pixConfig.key}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPixConfig((prev) => ({
-                        ...prev,
-                        key: val,
-                        keyDisplay: prev.keyDisplay === prev.key ? val : prev.keyDisplay,
-                      }));
-                    }}
-                    placeholder={
-                      pixConfig.keyType === 'telefone'
-                        ? '(48) 99691-5303 ou +5548996915303'
-                        : pixConfig.keyType === 'cpf'
-                        ? '123.456.789-00'
-                        : pixConfig.keyType === 'cnpj'
-                        ? '12.345.678/0001-90'
-                        : pixConfig.keyType === 'email'
-                        ? 'contato@camilaintegrativa.com.br'
-                        : 'chave aleatória (ex: 123e4567-e89b-12d3-a456-426614174000)'
-                    }
-                    style={{
-                      width: '100%',
-                      padding: '10px 14px',
-                      borderRadius: '10px',
-                      border: '1.5px solid #cbd5e1',
-                      fontSize: '0.88rem',
-                      fontFamily: 'monospace',
-                      fontWeight: 600,
-                      outline: 'none',
-                    }}
-                    required
-                  />
-                  <span style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '3px', display: 'block' }}>
-                    Digite a chave exatamente como cadastrada no banco da Camila (telefone com DDD, CPF, CNPJ, e-mail ou código aleatório).
-                  </span>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                      Nome do Favorecido / Titular
-                    </label>
-                    <input
-                      type="text"
-                      value={pixConfig.recipientName}
-                      onChange={(e) => setPixConfig((prev) => ({ ...prev, recipientName: e.target.value }))}
-                      placeholder="Camila Machado"
-                      maxLength={25}
-                      style={{
-                        width: '100%',
-                        padding: '9px 12px',
-                        borderRadius: '10px',
-                        border: '1px solid #cbd5e1',
-                        fontSize: '0.84rem',
-                      }}
-                      required
-                    />
-                    <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Máx 25 caracteres (padrão BACEN).</span>
-                  </div>
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                      Cidade da Conta
-                    </label>
-                    <input
-                      type="text"
-                      value={pixConfig.city}
-                      onChange={(e) => setPixConfig((prev) => ({ ...prev, city: e.target.value }))}
-                      placeholder="Urussanga"
-                      maxLength={15}
-                      style={{
-                        width: '100%',
-                        padding: '9px 12px',
-                        borderRadius: '10px',
-                        border: '1px solid #cbd5e1',
-                        fontSize: '0.84rem',
-                      }}
-                      required
-                    />
-                    <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Máx 15 caracteres (sem acentos).</span>
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                      Nome de Exibição da Chave
-                    </label>
-                    <input
-                      type="text"
-                      value={pixConfig.keyDisplay}
-                      onChange={(e) => setPixConfig((prev) => ({ ...prev, keyDisplay: e.target.value }))}
-                      placeholder="(48) 99691-5303"
-                      style={{
-                        width: '100%',
-                        padding: '9px 12px',
-                        borderRadius: '10px',
-                        border: '1px solid #cbd5e1',
-                        fontSize: '0.84rem',
-                      }}
-                    />
-                    <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Como aparece para o cliente ler.</span>
-                  </div>
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                      WhatsApp para Comprovantes
-                    </label>
-                    <input
-                      type="text"
-                      value={pixConfig.whatsappDisplay}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setPixConfig((prev) => ({
-                          ...prev,
-                          whatsappDisplay: val,
-                          whatsappNumber: val.replace(/\D/g, '') || prev.whatsappNumber,
-                        }));
-                      }}
-                      placeholder="(48) 99691-5303"
-                      style={{
-                        width: '100%',
-                        padding: '9px 12px',
-                        borderRadius: '10px',
-                        border: '1px solid #cbd5e1',
-                        fontSize: '0.84rem',
-                      }}
-                    />
-                    <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Número para envio do recibo.</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                    Instruções ao Paciente
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={pixConfig.instructions}
-                    onChange={(e) => setPixConfig((prev) => ({ ...prev, instructions: e.target.value }))}
-                    placeholder="Instruções exibidas abaixo do QR Code..."
-                    style={{
-                      width: '100%',
-                      padding: '9px 12px',
-                      borderRadius: '10px',
-                      border: '1px solid #cbd5e1',
-                      fontSize: '0.82rem',
-                      resize: 'vertical',
-                    }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', marginTop: '6px' }}>
-                  <button
-                    type="submit"
-                    disabled={pixSaving}
-                    style={{
-                      background: '#059669',
-                      color: '#ffffff',
-                      border: 'none',
-                      borderRadius: '10px',
-                      padding: '11px 22px',
-                      fontSize: '0.86rem',
-                      fontWeight: 800,
-                      cursor: pixSaving ? 'wait' : 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      boxShadow: '0 4px 12px rgba(5, 150, 105, 0.25)',
-                    }}
-                  >
-                    {pixSaving ? <RefreshCw size={16} className="spin" /> : <Save size={16} />}
-                    {pixSaving ? 'Salvando Chave PIX…' : 'Salvar Configurações do PIX'}
-                  </button>
-                  <span style={{ fontSize: '0.76rem', color: '#64748b' }}>
-                    Sincronização imediata no site e aplicativo.
-                  </span>
-                </div>
-              </form>
-
-              {/* Pré-visualização em Tempo Real do Paciente */}
+            {mpStatus && !mpStatus.platformConfigured && (
               <div
                 style={{
-                  background: '#f8fafc',
-                  border: '1.5px solid #cbd5e1',
+                  background: '#fffbeb',
+                  border: '1.5px solid #fcd34d',
+                  borderRadius: '14px',
+                  padding: '14px 16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+                  <strong style={{ display: 'block', fontSize: '0.84rem', color: '#92400e', marginBottom: '3px' }}>
+                    ⚙️ Falta ativar o aplicativo na Vercel (feita uma única vez)
+                  </strong>
+                  <span style={{ fontSize: '0.78rem', color: '#78350f', lineHeight: 1.45, display: 'block' }}>
+                    Para liberar o botão de conexão automática da Camila sem tokens, configure <code>MERCADOPAGO_CLIENT_ID</code> e <code>MERCADOPAGO_CLIENT_SECRET</code> nas variáveis da Vercel.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="cfg-btn-full-mobile"
+                  onClick={() => setMpSetupModalOpen(true)}
+                  style={{
+                    background: '#d97706',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '10px',
+                    padding: '9px 14px',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Settings2 size={14} /> Ver URLs e Variáveis
+                </button>
+              </div>
+            )}
+
+            <div className="cfg-split-grid">
+              {/* Lado Esquerdo: Status da Conta e Botão 1-Clique */}
+              <div
+                style={{
+                  background: isConnected
+                    ? 'linear-gradient(135deg, #f0fdf4 0%, #f8fafc 100%)'
+                    : 'linear-gradient(135deg, #f0f9ff 0%, #f8fafc 100%)',
+                  border: `1.5px solid ${isConnected ? '#86efac' : '#bae6fd'}`,
                   borderRadius: '16px',
                   padding: '20px',
                   display: 'flex',
                   flexDirection: 'column',
-                  alignItems: 'center',
-                  textAlign: 'center',
-                  gap: '12px',
+                  gap: '16px',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0f172a', fontWeight: 800, fontSize: '0.88rem' }}>
-                  <Smartphone size={16} color="#059669" /> Pré-visualização do Paciente
-                </div>
-                <p style={{ fontSize: '0.78rem', color: '#64748b', margin: 0 }}>
-                  Simulação exata do que o cliente vê na etapa de pagamento:
-                </p>
-
-                {/* QR Code gerado ao vivo */}
-                <div style={{ background: '#ffffff', padding: '10px', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={previewQr}
-                    alt="QR Code PIX Preview"
-                    width={170}
-                    height={170}
-                    style={{ display: 'block', borderRadius: '6px' }}
-                  />
-                </div>
-
-                {/* Informações da Chave */}
-                <div style={{ width: '100%', background: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '10px 12px', textAlign: 'left', fontSize: '0.75rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Titular:</span>
-                    <strong style={{ color: '#0f172a' }}>{pixConfig.recipientName || 'Camila Machado'}</strong>
+                {mpLoading ? (
+                  <div style={{ padding: '24px 0', textAlign: 'center', color: '#64748b', fontSize: '0.86rem' }}>
+                    Verificando status da integração com o Mercado Pago...
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Cidade:</span>
-                    <strong style={{ color: '#0f172a' }}>{pixConfig.city || 'Urussanga'}</strong>
+                ) : isConnected && mpStatus ? (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      <div
+                        style={{
+                          width: '44px',
+                          height: '44px',
+                          borderRadius: '50%',
+                          background: '#dcfce7',
+                          color: '#15803d',
+                          display: 'grid',
+                          placeItems: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <CheckCircle2 size={24} />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <strong style={{ display: 'block', fontSize: '0.98rem', fontWeight: 800, color: '#166534' }}>
+                          Conta Mercado Pago Conectada
+                        </strong>
+                        <span style={{ fontSize: '0.8rem', color: '#334155', wordBreak: 'break-word' }}>
+                          {displayName}
+                          {mpStatus.connection.mpEmail ? ` · ${mpStatus.connection.mpEmail}` : ''}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        background: '#ffffff',
+                        borderRadius: '12px',
+                        border: '1px solid #d1fae5',
+                        padding: '12px 14px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px',
+                        fontSize: '0.78rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ color: '#64748b' }}>ID da Conta MP:</span>
+                        <strong style={{ color: '#0f172a' }}>{mpStatus.connection.mpUserId || '—'}</strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ color: '#64748b' }}>Ambiente:</span>
+                        <strong style={{ color: '#059669' }}>
+                          {mpStatus.connection.liveMode ? 'Produção (Recebimento Real)' : 'Sandbox / Teste'}
+                        </strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ color: '#64748b' }}>Conectado em:</span>
+                        <strong style={{ color: '#0f172a' }}>
+                          {mpStatus.connection.connectedAt
+                            ? new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(
+                                new Date(mpStatus.connection.connectedAt)
+                              )
+                            : '—'}
+                        </strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ color: '#64748b' }}>Último Webhook recebido:</span>
+                        <strong style={{ color: '#0f172a' }}>
+                          {mpStatus.connection.lastWebhookAt
+                            ? new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(
+                                new Date(mpStatus.connection.lastWebhookAt)
+                              )
+                            : 'Aguardando primeiro pagamento'}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="cfg-btn-group" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="cfg-btn-full-mobile"
+                        onClick={handleConnectMercadoPago}
+                        disabled={mpBusy}
+                        style={{
+                          background: '#009ee3',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: '12px',
+                          padding: '11px 16px',
+                          fontSize: '0.82rem',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '7px',
+                          boxShadow: '0 4px 12px rgba(0, 158, 227, 0.25)',
+                        }}
+                      >
+                        <RefreshCw size={15} /> Reconectar Conta
+                      </button>
+
+                      <button
+                        type="button"
+                        className="cfg-btn-full-mobile"
+                        onClick={() => void handleDisconnectMercadoPago()}
+                        disabled={mpBusy}
+                        style={{
+                          background: '#fef2f2',
+                          color: '#dc2626',
+                          border: '1px solid #fecaca',
+                          borderRadius: '12px',
+                          padding: '11px 16px',
+                          fontSize: '0.82rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '7px',
+                        }}
+                      >
+                        <PowerOff size={15} /> Desconectar Mercado Pago
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <strong style={{ display: 'block', fontSize: '1.02rem', fontWeight: 800, color: '#0f172a', marginBottom: '6px' }}>
+                        Conectar em 1 Clique com sua Conta Mercado Pago
+                      </strong>
+                      <p style={{ margin: 0, fontSize: '0.82rem', color: '#475569', lineHeight: 1.5 }}>
+                        Ao clicar no botão abaixo, você será redirecionada para a tela oficial do Mercado Pago para autorizar o recebimento automático da clínica.{' '}
+                        <strong>Não é necessário digitar Access Token, Public Key ou configurar webhook manual.</strong>
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="cfg-btn-full-mobile"
+                      onClick={handleConnectMercadoPago}
+                      disabled={mpBusy}
+                      style={{
+                        background: 'linear-gradient(135deg, #009ee3 0%, #007eb5 100%)',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '14px',
+                        padding: '14px 22px',
+                        fontSize: '0.94rem',
+                        fontWeight: 800,
+                        cursor: mpBusy ? 'wait' : 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '10px',
+                        boxShadow: '0 8px 22px rgba(0, 158, 227, 0.32)',
+                      }}
+                    >
+                      <CreditCard size={18} />
+                      <span>{mpBusy ? 'Redirecionando ao Mercado Pago...' : 'Conectar com Mercado Pago'}</span>
+                      <ExternalLink size={15} />
+                    </button>
+
+                    <span style={{ fontSize: '0.73rem', color: '#64748b', lineHeight: 1.4 }}>
+                      Conexão oficial OAuth 2.0 com renovação automática de autorização e tokens criptografados no servidor.
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {/* Lado Direito: Recursos Ativados Automaticamente */}
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '16px',
+                  padding: '20px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '14px',
+                }}
+              >
+                <strong style={{ fontSize: '0.9rem', fontWeight: 800, color: '#0f172a' }}>
+                  O que funciona automaticamente após conectar:
+                </strong>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div
+                    style={{
+                      background: '#ffffff',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '12px',
+                      padding: '12px 14px',
+                      display: 'flex',
+                      gap: '10px',
+                      alignItems: 'flex-start',
+                    }}
+                  >
+                    <QrCode size={18} style={{ color: '#059669', flexShrink: 0, marginTop: '2px' }} />
+                    <div>
+                      <strong style={{ display: 'block', fontSize: '0.82rem', color: '#0f172a' }}>
+                        PIX Automático na Tela (Agendamento + Portal)
+                      </strong>
+                      <span style={{ fontSize: '0.76rem', color: '#64748b', lineHeight: 1.4, display: 'block' }}>
+                        Gera QR Code e Copia e Cola oficial do Mercado Pago na hora. Assim que o paciente paga no banco, a fatura é quitada sozinha.
+                      </span>
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#64748b' }}>Chave ({pixConfig.keyType}):</span>
-                    <strong style={{ color: '#059669' }}>{pixConfig.keyDisplay || pixConfig.key}</strong>
+
+                  <div
+                    style={{
+                      background: '#ffffff',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '12px',
+                      padding: '12px 14px',
+                      display: 'flex',
+                      gap: '10px',
+                      alignItems: 'flex-start',
+                    }}
+                  >
+                    <CreditCard size={18} style={{ color: '#0284c7', flexShrink: 0, marginTop: '2px' }} />
+                    <div>
+                      <strong style={{ display: 'block', fontSize: '0.82rem', color: '#0f172a' }}>
+                        Cartão de Crédito e Débito (Checkout Mercado Pago)
+                      </strong>
+                      <span style={{ fontSize: '0.76rem', color: '#64748b', lineHeight: 1.4, display: 'block' }}>
+                        O paciente pode pagar com cartão em até 12x pelo checkout seguro do Mercado Pago com retorno direto ao sistema.
+                      </span>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      background: '#ffffff',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '12px',
+                      padding: '12px 14px',
+                      display: 'flex',
+                      gap: '10px',
+                      alignItems: 'flex-start',
+                    }}
+                  >
+                    <CheckCircle2 size={18} style={{ color: '#7c3aed', flexShrink: 0, marginTop: '2px' }} />
+                    <div>
+                      <strong style={{ display: 'block', fontSize: '0.82rem', color: '#0f172a' }}>
+                        Baixa Automática + Confirmação + WhatsApp
+                      </strong>
+                      <span style={{ fontSize: '0.76rem', color: '#64748b', lineHeight: 1.4, display: 'block' }}>
+                        O Webhook oficial atualiza o Financeiro, confirma o agendamento na Agenda, registra auditoria e dispara o recibo automático.
+                      </span>
+                    </div>
                   </div>
                 </div>
-
-                {/* Botão Copiar Código PIX Preview */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(previewPayload);
-                    setPixCopied(true);
-                    setTimeout(() => setPixCopied(false), 2500);
-                  }}
-                  style={{
-                    width: '100%',
-                    padding: '9px 14px',
-                    borderRadius: '8px',
-                    background: pixCopied ? '#059669' : '#0f766e',
-                    color: '#ffffff',
-                    border: 'none',
-                    fontSize: '0.78rem',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '6px',
-                  }}
-                >
-                  {pixCopied ? <CheckCircle2 size={14} /> : <Copy size={14} />}
-                  {pixCopied ? 'Código PIX Copiado!' : 'Testar Copiar Código PIX'}
-                </button>
-
-                <span style={{ fontSize: '0.7rem', color: '#059669', fontStyle: 'italic' }}>
-                  ✓ Padrão oficial BACEN EMV QRCPS-MPM compatível com todos os bancos
-                </span>
               </div>
             </div>
           </section>
@@ -1439,6 +1581,7 @@ export default function ConfiguracoesPage() {
          ===================================================================== */}
       {(activeSection === 'todos' || activeSection === 'api') && (
         <section
+          className="cfg-section-card"
           style={{
             background: '#ffffff',
             borderRadius: '20px',
@@ -1450,7 +1593,7 @@ export default function ConfiguracoesPage() {
             gap: '20px',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '14px', borderBottom: '1px solid #f1f5f9', paddingBottom: '16px' }}>
+          <div className="cfg-section-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '14px', borderBottom: '1px solid #f1f5f9', paddingBottom: '16px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <div
                 style={{
@@ -1701,6 +1844,7 @@ export default function ConfiguracoesPage() {
           <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '4px' }}>
             <button
               type="button"
+              className="cfg-btn-full-mobile"
               onClick={handleSaveAll}
               disabled={saving}
               style={{
@@ -1728,6 +1872,7 @@ export default function ConfiguracoesPage() {
               ÁREA DE GERAÇÃO DE QR CODE E PAREAMENTO DO WHATSAPP
              ===================================================================== */}
           <div
+            className="cfg-qr-wrap"
             style={{
               background: 'linear-gradient(135deg, #f0fdf4 0%, #f8fafc 100%)',
               border: '1.5px solid #bbf7d0',
@@ -1738,8 +1883,8 @@ export default function ConfiguracoesPage() {
               gap: '16px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div className="cfg-section-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
                 <div
                   style={{
                     width: '44px',
@@ -1755,7 +1900,7 @@ export default function ConfiguracoesPage() {
                 >
                   <QrCode size={22} />
                 </div>
-                <div>
+                <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <strong style={{ fontSize: '0.96rem', fontWeight: 800, color: '#0f172a' }}>
                       Conectar WhatsApp via QR Code (Pareamento da Instância)
@@ -1774,15 +1919,16 @@ export default function ConfiguracoesPage() {
                       </span>
                     )}
                   </div>
-                  <span style={{ fontSize: '0.78rem', color: '#475569', display: 'block', marginTop: '2px' }}>
+                  <span style={{ fontSize: '0.78rem', color: '#475569', display: 'block', marginTop: '2px', overflowWrap: 'anywhere' }}>
                     Gere o QR Code da sessão <code>{instanceName || 'clinica-camila'}</code> na sua API WhatsApp e escaneie com o WhatsApp da clínica para ativar os envios automáticos.
                   </span>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <div className="cfg-btn-group" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
+                  className="cfg-btn-full-mobile"
                   disabled={qrLoading !== null}
                   onClick={() => handleQrSessionAction('qrcode')}
                   style={{
@@ -1810,6 +1956,7 @@ export default function ConfiguracoesPage() {
 
                 <button
                   type="button"
+                  className="cfg-btn-full-mobile"
                   disabled={qrLoading !== null}
                   onClick={() => handleQrSessionAction('status')}
                   style={{
@@ -1834,6 +1981,7 @@ export default function ConfiguracoesPage() {
                 {qrState.status === 'connected' && (
                   <button
                     type="button"
+                    className="cfg-btn-full-mobile"
                     disabled={qrLoading !== null}
                     onClick={() => handleQrSessionAction('disconnect')}
                     style={{
@@ -1859,6 +2007,7 @@ export default function ConfiguracoesPage() {
                 {qrState.status === 'qrcode' && (
                   <button
                     type="button"
+                    className="cfg-btn-full-mobile"
                     onClick={() => setQrState({ status: 'disconnected', message: 'Nenhum aparelho conectado.' })}
                     style={{
                       background: '#f1f5f9',
@@ -1897,7 +2046,7 @@ export default function ConfiguracoesPage() {
                 }}
               >
                 {qrState.status === 'qrcode' && qrState.qrImageUrl ? (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '24px', width: '100%' }}>
+                  <div className="cfg-qr-box" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '24px', width: '100%' }}>
                     <div
                       style={{
                         padding: '14px',
@@ -1907,6 +2056,7 @@ export default function ConfiguracoesPage() {
                         boxShadow: '0 10px 25px rgba(22, 163, 74, 0.12)',
                         display: 'grid',
                         placeItems: 'center',
+                        maxWidth: '100%',
                       }}
                     >
                       <img
@@ -1914,11 +2064,11 @@ export default function ConfiguracoesPage() {
                         alt="QR Code WhatsApp"
                         width={220}
                         height={220}
-                        style={{ width: 220, height: 220, objectFit: 'contain', display: 'block' }}
+                        style={{ width: 220, maxWidth: '100%', height: 220, objectFit: 'contain', display: 'block' }}
                       />
                     </div>
 
-                    <div style={{ flex: '1 1 280px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ flex: '1 1 240px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '10px', textAlign: 'left' }}>
                       {qrState.simulated && (
                         <span
                           style={{
@@ -1995,6 +2145,7 @@ export default function ConfiguracoesPage() {
 
           {/* BARRA DE TESTE RÁPIDO DA API */}
           <div
+            className="cfg-test-bar"
             style={{
               background: 'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)',
               border: '1px solid #cbd5e1',
@@ -2007,9 +2158,9 @@ export default function ConfiguracoesPage() {
               gap: '12px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <Play size={18} color="#1a3a4a" />
-              <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+              <Play size={18} color="#1a3a4a" style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
                 <strong style={{ fontSize: '0.86rem', color: '#0f172a', display: 'block' }}>
                   Testar Disparo de Lembrete Agora
                 </strong>
@@ -2019,7 +2170,7 @@ export default function ConfiguracoesPage() {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div className="cfg-test-controls" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <select
                 value={testTrigger}
                 onChange={(e) => setTestTrigger(e.target.value as WhatsappTriggerType)}
@@ -2031,6 +2182,7 @@ export default function ConfiguracoesPage() {
                   fontWeight: 600,
                   background: '#ffffff',
                   color: '#0f172a',
+                  maxWidth: '100%',
                 }}
               >
                 <option value="sessao_agendada">1. Sessão Agendada com Sucesso</option>
@@ -2051,6 +2203,7 @@ export default function ConfiguracoesPage() {
                   border: '1px solid #cbd5e1',
                   fontSize: '0.8rem',
                   width: '215px',
+                  maxWidth: '100%',
                   background: '#ffffff',
                 }}
               />
@@ -2070,6 +2223,7 @@ export default function ConfiguracoesPage() {
                   cursor: 'pointer',
                   display: 'inline-flex',
                   alignItems: 'center',
+                  justifyContent: 'center',
                   gap: '6px',
                 }}
               >
@@ -2091,6 +2245,7 @@ export default function ConfiguracoesPage() {
                   cursor: 'pointer',
                   display: 'inline-flex',
                   alignItems: 'center',
+                  justifyContent: 'center',
                   gap: '5px',
                 }}
               >
@@ -2142,6 +2297,7 @@ export default function ConfiguracoesPage() {
          ===================================================================== */}
       {(activeSection === 'todos' || activeSection === 'lembretes') && (
         <section
+          className="cfg-section-card"
           style={{
             background: '#ffffff',
             borderRadius: '20px',
@@ -2153,8 +2309,8 @@ export default function ConfiguracoesPage() {
             gap: '20px',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', borderBottom: '1px solid #f1f5f9', paddingBottom: '16px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div className="cfg-section-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', borderBottom: '1px solid #f1f5f9', paddingBottom: '16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
               <div
                 style={{
                   width: '44px',
@@ -2169,7 +2325,7 @@ export default function ConfiguracoesPage() {
               >
                 <MessageSquare size={22} />
               </div>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <h2 style={{ fontSize: '1.12rem', fontWeight: 800, color: '#0f172a', margin: 0 }}>
                   2. Personalização das Mensagens Automáticas (5 Gatilhos)
                 </h2>
@@ -2181,6 +2337,7 @@ export default function ConfiguracoesPage() {
 
             <button
               type="button"
+              className="cfg-btn-full-mobile"
               onClick={handleSaveAll}
               disabled={saving}
               style={{
@@ -2203,7 +2360,7 @@ export default function ConfiguracoesPage() {
           </div>
 
           {/* Seletor Rápido dos 5 Lembretes */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
+          <div className="cfg-triggers-grid">
             {TRIGGER_ORDER.map((triggerKey) => {
               const meta = TRIGGER_META[triggerKey];
               const cfg = templates[triggerKey];
@@ -2343,9 +2500,10 @@ export default function ConfiguracoesPage() {
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div className="cfg-btn-group" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <button
                         type="button"
+                        className="cfg-btn-full-mobile"
                         onClick={() => restoreDefaultTemplate(triggerKey)}
                         style={{
                           background: '#ffffff',
@@ -2366,6 +2524,7 @@ export default function ConfiguracoesPage() {
 
                       <button
                         type="button"
+                        className="cfg-btn-full-mobile"
                         disabled={sendingTest !== null}
                         onClick={() => handleSendTest(triggerKey)}
                         style={{
@@ -2390,16 +2549,13 @@ export default function ConfiguracoesPage() {
 
                   {/* Corpo do Card: Editor à esquerda + Simulador WhatsApp à direita */}
                   <div
+                    className="cfg-split-grid cfg-card-body"
                     style={{
                       padding: '18px 20px',
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                      gap: '20px',
-                      alignItems: 'start',
                     }}
                   >
                     {/* Coluna Esquerda: Editor + Variáveis */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#1e293b' }}>
                           Mensagem que será enviada ao cliente:
@@ -2471,6 +2627,8 @@ export default function ConfiguracoesPage() {
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '10px',
+                        minWidth: 0,
+                        overflowWrap: 'anywhere',
                       }}
                     >
                       <div
@@ -2554,6 +2712,7 @@ export default function ConfiguracoesPage() {
          ===================================================================== */}
       {(activeSection === 'todos' || activeSection === 'historico') && (
         <section
+          className="cfg-section-card"
           style={{
             background: '#ffffff',
             borderRadius: '20px',
@@ -2565,8 +2724,8 @@ export default function ConfiguracoesPage() {
             gap: '16px',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div className="cfg-section-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
               <div
                 style={{
                   width: '40px',
@@ -2576,11 +2735,12 @@ export default function ConfiguracoesPage() {
                   color: '#0f172a',
                   display: 'grid',
                   placeItems: 'center',
+                  flexShrink: 0,
                 }}
               >
                 <History size={20} />
               </div>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <h2 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a', margin: 0 }}>
                   3. Histórico de Disparos & Fila Automática ({logs.length})
                 </h2>
@@ -2590,9 +2750,10 @@ export default function ConfiguracoesPage() {
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div className="cfg-btn-group" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 type="button"
+                className="cfg-btn-full-mobile"
                 onClick={loadSettings}
                 style={{
                   background: '#f8fafc',
@@ -2613,6 +2774,7 @@ export default function ConfiguracoesPage() {
               {logs.length > 0 && (
                 <button
                   type="button"
+                  className="cfg-btn-full-mobile"
                   onClick={handleClearLogs}
                   style={{
                     background: '#fef2f2',
@@ -2659,6 +2821,7 @@ export default function ConfiguracoesPage() {
                 return (
                   <div
                     key={log.id}
+                    className="cfg-log-item"
                     style={{
                       padding: '12px 16px',
                       borderRadius: '14px',
@@ -2671,7 +2834,7 @@ export default function ConfiguracoesPage() {
                       gap: '12px',
                     }}
                   >
-                    <div style={{ flex: 1, minWidth: '260px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <div className="cfg-log-main" style={{ flex: 1, minWidth: '240px', display: 'flex', flexDirection: 'column', gap: '4px', overflowWrap: 'anywhere' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span
                           style={{
@@ -2713,7 +2876,7 @@ export default function ConfiguracoesPage() {
                       )}
                     </div>
 
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+                    <div className="cfg-log-meta" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
                       <span
                         style={{
                           fontSize: '0.7rem',
@@ -2770,6 +2933,7 @@ export default function ConfiguracoesPage() {
         >
           {/* Section Header */}
           <div
+            className="cfg-backup-header cfg-section-head"
             style={{
               padding: '24px 28px',
               borderBottom: '1px solid #f1f5f9',
@@ -2781,7 +2945,7 @@ export default function ConfiguracoesPage() {
               gap: '16px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
               <div
                 style={{
                   width: '46px',
@@ -2792,13 +2956,14 @@ export default function ConfiguracoesPage() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   color: '#d4a238',
+                  flexShrink: 0,
                   boxShadow: '0 4px 12px rgba(19, 47, 76, 0.25)',
                 }}
               >
                 <HardDrive size={22} />
               </div>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', flexWrap: 'wrap' }}>
                   <span
                     style={{
                       fontSize: '0.65rem',
@@ -2837,9 +3002,10 @@ export default function ConfiguracoesPage() {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div className="cfg-btn-group" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <button
                 type="button"
+                className="cfg-btn-full-mobile"
                 onClick={() => void loadBackupSummary()}
                 disabled={backupLoading}
                 style={{
@@ -2864,6 +3030,7 @@ export default function ConfiguracoesPage() {
 
               <button
                 type="button"
+                className="cfg-btn-full-mobile"
                 onClick={() => void handleDownloadBackup()}
                 disabled={backupDownloading}
                 style={{
@@ -2890,15 +3057,8 @@ export default function ConfiguracoesPage() {
           </div>
 
           {/* Cards de Métricas e Contadores em Tempo Real */}
-          <div style={{ padding: '24px 28px' }}>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                gap: '14px',
-                marginBottom: '20px',
-              }}
-            >
+          <div className="cfg-backup-body" style={{ padding: '24px 28px' }}>
+            <div className="cfg-backup-metrics">
               {[
                 {
                   label: 'Pacientes Cadastrados',
@@ -3054,10 +3214,8 @@ export default function ConfiguracoesPage() {
               </h4>
 
               <div
+                className="cfg-split-grid"
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-                  gap: '14px',
                   fontSize: '0.78rem',
                   color: '#475569',
                   lineHeight: 1.5,
@@ -3088,6 +3246,142 @@ export default function ConfiguracoesPage() {
           </div>
         </section>
       )}
+      {mpSetupModalOpen && mpStatus && (
+        <div
+          className="modal-layer"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mp-setup-modal-title"
+          onClick={() => setMpSetupModalOpen(false)}
+        >
+          <div
+            className="modal"
+            style={{ width: 'min(540px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                <CreditCard size={20} color="#009ee3" style={{ flexShrink: 0 }} />
+                <h2 id="mp-setup-modal-title" style={{ margin: 0 }}>
+                  Ativar Conexão 1-Clique (Vercel)
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMpSetupModalOpen(false)}
+                aria-label="Fechar"
+                style={{
+                  width: '34px',
+                  height: '34px',
+                  borderRadius: '50%',
+                  border: 'none',
+                  background: '#f1f5f9',
+                  color: '#475569',
+                  display: 'grid',
+                  placeItems: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <p style={{ margin: 0, fontSize: '0.84rem', color: '#334155', lineHeight: 1.5 }}>
+                Para que a Camila conecte a conta Mercado Pago apenas clicando em <strong>Conectar com Mercado Pago</strong> sem precisar colar tokens, o desenvolvedor deve cadastrar 1 vez um aplicativo no painel <strong>Mercado Pago Developers</strong>:
+              </p>
+
+              <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
+                  1. Redirect URI (OAuth)
+                </span>
+                <code style={{ fontSize: '0.76rem', color: '#0f172a', wordBreak: 'break-all' }}>{mpStatus.redirectUri}</code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(mpStatus.redirectUri);
+                    setCopiedSetupKey('redirect');
+                    setTimeout(() => setCopiedSetupKey(null), 2000);
+                  }}
+                  style={{
+                    alignSelf: 'flex-start',
+                    padding: '6px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: '#ffffff',
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Copy size={13} /> {copiedSetupKey === 'redirect' ? 'Copiado!' : 'Copiar Redirect URI'}
+                </button>
+              </div>
+
+              <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
+                  2. URL do Webhook (Pagamentos)
+                </span>
+                <code style={{ fontSize: '0.76rem', color: '#0f172a', wordBreak: 'break-all' }}>{mpStatus.webhookUrl}</code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(mpStatus.webhookUrl);
+                    setCopiedSetupKey('webhook');
+                    setTimeout(() => setCopiedSetupKey(null), 2000);
+                  }}
+                  style={{
+                    alignSelf: 'flex-start',
+                    padding: '6px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: '#ffffff',
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <Copy size={13} /> {copiedSetupKey === 'webhook' ? 'Copiado!' : 'Copiar URL Webhook'}
+                </button>
+              </div>
+
+              <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '12px', fontSize: '0.78rem', color: '#1e3a8a', lineHeight: 1.5 }}>
+                <strong>3. Variáveis na Vercel:</strong>
+                <br />• <code>MERCADOPAGO_CLIENT_ID</code>
+                <br />• <code>MERCADOPAGO_CLIENT_SECRET</code>
+                <br />• <code>MERCADOPAGO_WEBHOOK_SECRET</code> (opcional, recomendado)
+              </div>
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  onClick={() => setMpSetupModalOpen(false)}
+                  style={{
+                    padding: '10px 18px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    background: '#1a3a4a',
+                    color: '#ffffff',
+                    fontWeight: 700,
+                    fontSize: '0.84rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Entendi
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {dialogNode}
     </div>
   );

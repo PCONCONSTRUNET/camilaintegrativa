@@ -6,6 +6,7 @@ import { getPushConfig, renderPushTemplate } from '@/lib/push-configs';
 import { sendOneSignalPush } from '@/lib/onesignal';
 import { recordAuditLog, extractClientMetadata } from '@/lib/audit';
 import { recordSignedContract } from '@/lib/contracts';
+import { createPublicCheckoutToken } from '@/lib/mercadopago';
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -194,6 +195,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       ok: true,
       enrollmentId: result.enrollmentId,
       reference: result.enrollmentId?.slice(0, 8).toUpperCase(),
+      paymentId: result.paymentId ?? null,
+      paymentAmountCents: result.priceCents ?? 0,
+      checkoutToken: result.paymentId ? createPublicCheckoutToken(result.paymentId) : null,
       signedContractId,
       signedContractToken,
     },
