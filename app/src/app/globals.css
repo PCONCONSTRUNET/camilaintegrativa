@@ -10344,9 +10344,100 @@ a:hover { color: var(--color-primary-hover); }
   }
 }
 
+/* ===== CHECKOUT PERSONALIZADO (LINK DE PAGAMENTO /pagar/[slug]) ===== */
+.pl-checkout-shell {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 12% 8%, rgba(36, 93, 128, 0.11) 0%, transparent 45%),
+    radial-gradient(circle at 88% 12%, rgba(184, 134, 11, 0.10) 0%, transparent 42%),
+    linear-gradient(180deg, #eaf3f8 0%, #f7fafc 45%, #ffffff 100%);
+  color: #182b38;
+  display: flex;
+  flex-direction: column;
+}
 
+.pl-checkout-topbar {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid #dce7ef;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
 
+.pl-checkout-topbar-inner {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 
+.pl-checkout-container {
+  max-width: 1080px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 24px 20px 56px;
+  flex: 1;
+}
 
+.pl-checkout-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(300px, 0.85fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.pl-summary-sticky {
+  position: sticky;
+  top: 84px;
+}
+
+.pl-mp-secure-box {
+  height: 46px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pl-mp-secure-box.is-focused {
+  border-color: #245d80;
+  box-shadow: 0 0 0 3px rgba(36, 93, 128, 0.14);
+}
+
+.pl-mp-secure-box.is-invalid {
+  border-color: #ef4444;
+}
+
+.pl-mp-secure-box iframe {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+@media (max-width: 900px) {
+  .pl-checkout-container {
+    padding: 14px 12px 44px;
+  }
+
+  .pl-checkout-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .pl-summary-sticky {
+    position: static;
+    order: -1;
+  }
+
+  .pl-checkout-topbar-inner {
+    padding: 10px 14px;
+  }
+}
 
 

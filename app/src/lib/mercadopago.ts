@@ -588,7 +588,10 @@ export async function getMercadoPagoAdminStatus(request?: Request): Promise<Merc
       mpEmail: row?.mp_email ?? null,
       mpFirstName: row?.mp_first_name ?? null,
       mpLastName: row?.mp_last_name ?? null,
-      publicKey: row?.mp_public_key ?? null,
+      publicKey:
+        row?.mp_public_key ||
+        (process.env.NEXT_PUBLIC_MERCADOPAGO_PUBLIC_KEY || process.env.MERCADOPAGO_PUBLIC_KEY || '').trim() ||
+        null,
       liveMode: row ? Number(row.live_mode ?? 1) === 1 : true,
       expiresAt: row?.expires_at ?? null,
       connectedAt: row?.connected_at ?? null,
@@ -597,6 +600,24 @@ export async function getMercadoPagoAdminStatus(request?: Request): Promise<Merc
       updatedAt: row?.updated_at ?? null,
     },
   };
+}
+
+export async function getMercadoPagoPublicKey(): Promise<string | null> {
+  await ensureMercadoPagoTables();
+  try {
+    const db = getDatabase();
+    const row = (await db
+      .prepare('SELECT connected, mp_public_key FROM clinic_mercadopago_connections WHERE clinic_id = ?')
+      .get(IDS.clinic)) as { connected?: number; mp_public_key?: string | null } | undefined;
+    if (!row || Number(row.connected) !== 1) return null;
+    return (
+      row.mp_public_key ||
+      (process.env.NEXT_PUBLIC_MERCADOPAGO_PUBLIC_KEY || process.env.MERCADOPAGO_PUBLIC_KEY || '').trim() ||
+      null
+    );
+  } catch {
+    return null;
+  }
 }
 
 export async function getMercadoPagoPublicStatus(): Promise<MercadoPagoConnectionPublic> {
@@ -708,12 +729,13 @@ async function getValidAccessToken(forceRefresh = false): Promise<string> {
   throw new Error('Token do Mercado Pago indisponível. Reconecte a conta nas Configurações.');
 }
 
-async function mpFetchJson<T>(
+export async function mpFetchJson<T>(
   path: string,
   options: {
     method?: string;
     body?: unknown;
     idempotencyKey?: string;
+    extraHeaders?: Record<string, string>;
   } = {}
 ): Promise<{ ok: boolean; status: number; data: T }> {
   let token = await getValidAccessToken(false);
@@ -722,6 +744,7 @@ async function mpFetchJson<T>(
     const headers: Record<string, string> = {
       Authorization: `Bearer ${bearer}`,
       Accept: 'application/json',
+      ...(options.extraHeaders || {}),
     };
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -762,13 +785,13 @@ type InvoiceContext = {
   serviceName: string | null;
 };
 
-function sanitizeEmail(raw: string | null | undefined): string {
+export function sanitizeEmail(raw: string | null | undefined): string {
   const clean = (raw || '').trim().toLowerCase();
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return clean;
   return 'paciente@camilaintegrativa.com.br';
 }
 
-function splitFullName(fullName: string): { firstName: string; lastName: string } {
+export function splitFullName(fullName: string): { firstName: string; lastName: string } {
   const parts = fullName.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return { firstName: 'Paciente', lastName: 'Clínica' };
   if (parts.length === 1) return { firstName: parts[0], lastName: 'Integrativa' };
@@ -834,16 +857,22 @@ async function getInvoiceContext(paymentId: string): Promise<InvoiceContext | nu
   };
 }
 
-type MpPaymentPayload = {
+export type MpPaymentPayload = {
   id?: number | string;
   status?: string;
   status_detail?: string;
   transaction_amount?: number;
+  installments?: number;
   payment_method_id?: string;
   payment_type_id?: string;
   external_reference?: string;
   date_approved?: string | null;
   date_of_expiration?: string | null;
+  transaction_details?: {
+    total_paid_amount?: number;
+    net_received_amount?: number;
+    installment_amount?: number;
+  };
   point_of_interaction?: {
     transaction_data?: {
       qr_code?: string;
@@ -1095,7 +1124,7 @@ export async function createMercadoPagoCardPreference(
   };
 }
 
-function mapMpMethodToClinicMethod(mpMethodId?: string | null, mpTypeId?: string | null): string {
+export function mapMpMethodToClinicMethod(mpMethodId?: string | null, mpTypeId?: string | null): string {
   const m = (mpMethodId || '').toLowerCase();
   const t = (mpTypeId || '').toLowerCase();
   if (m === 'pix' || t === 'bank_transfer') return 'pix';
@@ -1413,6 +1442,26 @@ export async function syncMercadoPagoPaymentByMpId(
 
   const mpStatus = String(res.data.status || 'pending');
   const mpStatusDetail = res.data.status_detail || null;
+
+  // Verificar se pertence a um Pedido de Link de Pagamento
+  const extRef = res.data.external_reference ? String(res.data.external_reference) : '';
+  try {
+    const { syncPaymentLinkOrderFromMpPayload } = await import('./payment-links');
+    const linkResult = await syncPaymentLinkOrderFromMpPayload(res.data);
+    if (linkResult.handled) {
+      return {
+        found: true,
+        status: mpStatus,
+        paymentId: linkResult.paymentId,
+        settled: linkResult.settled,
+      };
+    }
+  } catch (err) {
+    console.error('[mercadopago] Erro ao sincronizar pedido de link de pagamento:', err);
+  }
+  if (extRef.startsWith('PLORDER:')) {
+    return { found: true, status: mpStatus, paymentId: null, settled: false };
+  }
 
   const orderRow = (await db
     .prepare(

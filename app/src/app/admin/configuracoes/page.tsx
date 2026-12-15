@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   BellRing,
   CalendarCheck2,
@@ -18,6 +19,7 @@ import {
   FolderDown,
   HardDrive,
   History,
+  Link2,
   MessageSquare,
   Play,
   PowerOff,
@@ -1569,6 +1571,34 @@ export default function ConfiguracoesPage() {
                       </span>
                     </div>
                   </div>
+
+                  <Link
+                    href="/admin/links-pagamento"
+                    style={{
+                      background: 'linear-gradient(135deg, #f0f9ff 0%, #eaf3f8 100%)',
+                      border: '1.5px solid #bae6fd',
+                      borderRadius: '12px',
+                      padding: '12px 14px',
+                      display: 'flex',
+                      gap: '10px',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      textDecoration: 'none',
+                    }}
+                  >
+                    <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
+                      <Link2 size={18} style={{ color: '#245d80', flexShrink: 0, marginTop: '2px' }} />
+                      <div>
+                        <strong style={{ display: 'block', fontSize: '0.82rem', color: '#245d80' }}>
+                          Links de Pagamento Personalizados (Checkout Próprio)
+                        </strong>
+                        <span style={{ fontSize: '0.75rem', color: '#475569', lineHeight: 1.4, display: 'block' }}>
+                          Crie cobranças avulsas com PIX, Cartão parcelado no site e repasse de taxas configurável.
+                        </span>
+                      </div>
+                    </div>
+                    <ExternalLink size={15} color="#245d80" style={{ flexShrink: 0 }} />
+                  </Link>
                 </div>
               </div>
             </div>

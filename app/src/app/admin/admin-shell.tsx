@@ -18,6 +18,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   WalletCards,
+  Link2,
   ArrowUpRight,
   UserRound,
   Globe,
@@ -39,6 +40,7 @@ const NAV_ITEMS = [
   { icon: FileSignature, label: 'Contratos', href: '/admin/contratos' },
   { icon: NotebookPen, label: 'Anotações', href: '/admin/anotacoes' },
   { icon: WalletCards, label: 'Financeiro', href: '/admin/financeiro' },
+  { icon: Link2, label: 'Link de Pagamento', href: '/admin/links-pagamento' },
   { icon: Sparkles, label: 'Serviços', href: '/admin/servicos' },
   { icon: CalendarRange, label: 'Sessões em Grupo', href: '/admin/sessoes-grupo' },
   { icon: Video, label: 'Vídeo da Home', href: '/admin/video-home' },
@@ -67,6 +69,8 @@ export default function AdminShell({
       ? 'Prontuários'
       : pathname?.startsWith('/admin/anotacoes')
       ? 'Anotações'
+      : pathname?.startsWith('/admin/links-pagamento')
+      ? 'Link de Pagamento'
       : pathname?.startsWith('/admin/financeiro') || pathname?.startsWith('/admin/pagamentos')
       ? 'Financeiro'
       : pathname?.startsWith('/admin/servicos')
@@ -143,6 +147,7 @@ export default function AdminShell({
                 pathname === item.href ||
                 (item.href === '/admin/prontuarios' && pathname?.startsWith('/admin/prontuarios')) ||
                 (item.href === '/admin/anotacoes' && pathname?.startsWith('/admin/anotacoes')) ||
+                (item.href === '/admin/links-pagamento' && pathname?.startsWith('/admin/links-pagamento')) ||
                 (item.href === '/admin/financeiro' && (pathname?.startsWith('/admin/financeiro') || pathname?.startsWith('/admin/pagamentos'))) ||
                 (item.href === '/admin/notificacoes' && pathname?.startsWith('/admin/notificacoes'));
               const isNotifItem = item.href === '/admin/notificacoes';
