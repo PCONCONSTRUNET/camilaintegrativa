@@ -536,7 +536,7 @@ export async function updatePaymentLinkAdmin(
   }
 
   const nextAllowPix = updates.allowPix !== undefined ? updates.allowPix : Number(existing.allow_pix) === 1;
-  const nextAllowCard = updates.allowCard !== undefined ? updates.allow_card : Number(existing.allow_card) === 1;
+  const nextAllowCard = updates.allowCard !== undefined ? updates.allowCard : Number(existing.allow_card) === 1;
   if (!nextAllowPix && !nextAllowCard) {
     throw new Error('Mantenha pelo menos uma forma de pagamento ativa (PIX ou Cartão).');
   }
