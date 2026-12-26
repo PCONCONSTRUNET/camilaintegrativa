@@ -704,7 +704,7 @@ function HomeContent() {
 
           {/* Card 4: Falar no WhatsApp Oficial */}
           <a
-            href="https://wa.me/5511999999999?text=Ol%C3%A1%2C%20Camila!%20Gostaria%20de%20tirar%20uma%20d%C3%BAvida%20sobre%20o%20atendimento."
+            href="https://wa.me/5548999287685?text=Ol%C3%A1%2C%20Camila!%20Gostaria%20de%20tirar%20uma%20d%C3%BAvida%20sobre%20o%20atendimento."
             target="_blank"
             rel="noopener noreferrer"
             className="linktree-card-btn"
