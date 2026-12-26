@@ -681,9 +681,9 @@ function HomeContent() {
             </div>
           )}
 
-          {/* Mentoria Elo -> WhatsApp com mensagem pronta */}
+          {/* Mentoria Elo -> site próprio da mentoria */}
           <a
-            href="https://wa.me/5548999287685?text=Ol%C3%A1%2C%20Camila!%20Gostaria%20de%20saber%20mais%20sobre%20a%20Mentoria%20Elo."
+            href="https://www.camilamentoriaelo.site/"
             target="_blank"
             rel="noopener noreferrer"
             className="linktree-card-btn"
@@ -694,7 +694,7 @@ function HomeContent() {
               </div>
               <div className="card-btn-text">
                 <h3>Mentoria Elo</h3>
-                <p>Saiba mais e converse com a Camila</p>
+                <p>Conheça a mentoria da Camila</p>
               </div>
             </div>
             <div className="card-btn-right">
