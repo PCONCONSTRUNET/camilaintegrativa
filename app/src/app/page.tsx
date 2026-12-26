@@ -681,6 +681,27 @@ function HomeContent() {
             </div>
           )}
 
+          {/* Mentoria Elo -> WhatsApp com mensagem pronta */}
+          <a
+            href="https://wa.me/5548999287685?text=Ol%C3%A1%2C%20Camila!%20Gostaria%20de%20saber%20mais%20sobre%20a%20Mentoria%20Elo."
+            target="_blank"
+            rel="noopener noreferrer"
+            className="linktree-card-btn"
+          >
+            <div className="card-btn-left">
+              <div className="card-btn-icon">
+                <Sparkles size={22} />
+              </div>
+              <div className="card-btn-text">
+                <h3>Mentoria Elo</h3>
+                <p>Saiba mais e converse com a Camila</p>
+              </div>
+            </div>
+            <div className="card-btn-right">
+              <ChevronRight size={18} className="card-btn-arrow" />
+            </div>
+          </a>
+
           {/* Card 4: Falar no WhatsApp Oficial */}
           <a
             href="https://wa.me/5511999999999?text=Ol%C3%A1%2C%20Camila!%20Gostaria%20de%20tirar%20uma%20d%C3%BAvida%20sobre%20o%20atendimento."
