@@ -272,6 +272,30 @@ function HomeContent() {
 
         {/* Action Hub / Cards Stack */}
         <section className="linktree-links-stack">
+          {/* Mentoria Elo -> site próprio da mentoria */}
+          <a
+            href="https://www.camilamentoriaelo.site/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="linktree-card-btn"
+          >
+            <div className="card-btn-left">
+              <div
+                className="card-btn-icon"
+                style={{ width: 60, height: 60, background: '#ffffff', border: '1px solid #ead9b0', overflow: 'hidden' }}
+              >
+                <Image src="/icone-mentoria-elo.png" alt="" width={56} height={56} />
+              </div>
+              <div className="card-btn-text">
+                <h3>Mentoria Elo</h3>
+                <p>Conectando propósito, conhecimento e prosperidade</p>
+              </div>
+            </div>
+            <div className="card-btn-right">
+              <ChevronRight size={18} className="card-btn-arrow" />
+            </div>
+          </a>
+
           {/* Card 1: Agendar Atendimento -> Navega na mesma tela (PWA-friendly) */}
           <Link
             href="/agendar"
@@ -680,27 +704,6 @@ function HomeContent() {
               </Link>
             </div>
           )}
-
-          {/* Mentoria Elo -> site próprio da mentoria */}
-          <a
-            href="https://www.camilamentoriaelo.site/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="linktree-card-btn"
-          >
-            <div className="card-btn-left">
-              <div className="card-btn-icon">
-                <Sparkles size={22} />
-              </div>
-              <div className="card-btn-text">
-                <h3>Mentoria Elo</h3>
-                <p>Conheça a mentoria da Camila</p>
-              </div>
-            </div>
-            <div className="card-btn-right">
-              <ChevronRight size={18} className="card-btn-arrow" />
-            </div>
-          </a>
 
           {/* Card 4: Falar no WhatsApp Oficial */}
           <a
